@@ -100,9 +100,17 @@ Local receipts are in
 `workspace-events.log` holds the filtered live events. `red.log`,
 `intent-only.log` and `green-final.log` cover the offline reproduction.
 
-## Remaining work
+## Installed confirmation, 2026-12-11
 
-- Confirm the first return on the installed fix with Kitty.
+niltempus confirmed that Kitty stayed maximized after switching workspaces
+in release `niltempus-49964f2b87e6809f6fb9`. The running Hagia executable
+matched the installed file from `3a3e0ec`. Super+F presented the window at
+2558×1414. The same sequence through workspaces 2, 3, 2 and 1 then committed
+without a resize hold. The return in transaction 13 required zero surfaces
+to supply resized content. The journal measures the resize wait only.
+The filtered rows are in `fixed-workspace-events.log` beside the earlier trace.
+
+## Remaining work
 - Check fullscreen separately.
 - An explicit client unmaximize while hidden would need an independent
   request signal. The two placement-derived snapshot fields alone cannot
