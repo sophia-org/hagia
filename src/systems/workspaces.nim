@@ -14,6 +14,7 @@ proc activateView*(model: var PolicyModel, outputId: OutputId, viewId: ViewId) =
   let output = model.output(outputId)
   if output.isNone or viewId notin output.get().views:
     fail("view does not belong to the output")
+  let changed = output.get().activeView != viewId
   model.outputs[outputId].activeView = viewId
   let focus = model.outputs[outputId].focusedWindow
   if focus != nullWindowId:
@@ -25,6 +26,20 @@ proc activateView*(model: var PolicyModel, outputId: OutputId, viewId: ViewId) =
       )
     ):
       model.outputs[outputId].focusedWindow = nullWindowId
+  # Returning to a view must select its remembered focus before layout
+  # decides which tiled window receives edge-maximized geometry.
+  if changed and outputId == model.activeOutput and
+      model.outputs[outputId].focusedWindow == nullWindowId:
+    let eligible = model.eligibleWindows(outputId).toHashSet()
+    for index in countdown(model.outputs[outputId].focusHistory.high, 0):
+      let remembered = model.outputs[outputId].focusHistory[index]
+      if remembered notin eligible:
+        continue
+      let window = model.window(remembered).get()
+      if window.capabilities.focusable and not window.minimized:
+        if window.maximized:
+          model.setFocus(outputId, remembered)
+        break
   discard model.pruneDynamicWorkspaces()
 
 proc focusOccupiedWorkspaceRelative*(
