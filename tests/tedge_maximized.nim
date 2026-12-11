@@ -63,12 +63,19 @@ proc request(scene: PolicySnapshot, id: uint64, action: uint64): ProjectionReque
   )
 
 proc echo(scene: var PolicySnapshot, projection: PolicyProjection) =
+  # Sophia reports no current assignment or presentation bits for a known
+  # surface omitted from the committed output placements.
+  for surface in scene.surfaces.mitems:
+    surface.currentOutput = 0
+    surface.currentStateBits = 0
+    surface.requestStateBits = 0
   for output in projection.outputs:
     scene.outputs[0].focusIndex = output.output.focusIndex
     scene.outputs[0].focusGeneration = output.output.focusGeneration
     for placement in output.placements:
       for surface in scene.surfaces.mitems:
         if surface.surfaceIndex == placement.surfaceIndex:
+          surface.currentOutput = output.output.output
           surface.currentStateBits = placement.presentationBits
           surface.requestStateBits = placement.presentationBits
           surface.x = placement.x
@@ -184,6 +191,26 @@ suite "edge maximization follows scrolling focus":
     check edges.placement(1).width == 1600
     let model = session.committedAdapter.model
     check not model.columns[model.window(WindowId(1)).get().column].fullWidth
+
+  test "switching away to an empty workspace preserves edge intent on return":
+    var session = edgeSession()
+    var scene = sceneFixture()
+    var id = 1'u64
+    discard session.step(scene, id, PolicyAction.focusColumnNext.raw())
+    let before =
+      session.step(scene, id, PolicyAction.toggleMaximized.raw()).placement(2)
+    let away = session.step(scene, id, PolicyAction.activateView2.raw())
+    check away.outputs[0].placements.len == 0
+    check scene.surfaces[1].currentOutput == 0
+    discard session.step(scene, id)
+    check session.committedAdapter.model.window(WindowId(2)).get().maximized
+    let back = session.step(scene, id, PolicyAction.activateView1.raw()).placement(2)
+    check (back.presentationBits and 2) != 0
+    check before.width == 1600
+    check back.width == before.width
+    check back.height == before.height
+    check back.requestedWidth == before.requestedWidth
+    check back.requestedHeight == before.requestedHeight
 
   test "an external presentation change still clears active edge intent":
     var session = edgeSession()

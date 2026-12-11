@@ -70,16 +70,43 @@ still come back unmaximized. The projection already knows which windows it
 placed; a window it did not place has no presented state to compare against
 and its model state should simply stand.
 
-## Validation and remaining work
+## Kitty workspace round trip, 2026-12-11
 
-- [ ] Reproduce with the events log, confirming the maximized bit falls away
-      on the switch rather than on the return.
-- [ ] Confirm `Super+Shift+f` fullscreen survives the same round trip, which
-      this reading predicts and which would localize the defect to the
-      maximized path.
-- [ ] Repair the adapter so an unplaced window keeps its model state, and
-      cover it offline: maximize, switch away, switch back, still maximized;
-      and a client unmaximizing while off-view still coming back unmaximized.
+The installed Hagia was `2ba92d9`. Sophia committed Super+F on Kitty in
+transaction 41 at 2558×1414. Transactions 42 through 45 selected workspaces
+2, 3, 2 and 1. On the return, transaction 45 waited 2347 ms for matching
+content and presented the same surface at 1266×1398. The wait ended before
+the 4000 ms resize timeout. These events identify the unwanted resize. They
+do not explain the time Kitty took to supply matching content.
+
+Sophia builds the window's current assignment and both presentation bit
+fields from committed placements. The offline regression echoes those fields
+for each placement and clears them for omitted surfaces. With the shipped
+adapter, hiding the workspace and reconciling an ordinary scene change lost
+the maximize intent. Keeping the intent alone still produced a 780×952
+return proposal in the 1600×968 fixture. The scroller selects the maximized
+family from focus before it lays out the returning workspace.
+
+The adapter now records a clear expected bit for omitted windows on affected
+outputs. On returning to an active workspace with no current focus, Hagia
+restores the most recent eligible focus before layout when that window is
+maximized. The regression maximizes the second of three windows, leaves the
+workspace, reconciles the hidden scene and returns. The first return proposal
+retains the maximized bit and both the presented and requested dimensions.
+The existing explicit unmaximize test exercises a change while visible.
+
+Local receipts are in
+`~/.local/state/sophia/development-evidence/workspace-maximize-Jm0dholW/`.
+`workspace-events.log` holds the filtered live events. `red.log`,
+`intent-only.log` and `green-final.log` cover the offline reproduction.
+
+## Remaining work
+
+- Confirm the first return on the installed fix with Kitty.
+- Check fullscreen separately.
+- An explicit client unmaximize while hidden would need an independent
+  request signal. The two placement-derived snapshot fields alone cannot
+  distinguish that request from omission.
 
 Open work is tracked as h001 in `todo.md`.
 

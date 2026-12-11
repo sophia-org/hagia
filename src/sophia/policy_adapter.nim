@@ -1421,6 +1421,11 @@ proc projection*(
     else:
       adapter.clearPresentation()
       none(WmPresentation)
+  # Sophia replaces the placements on each affected output. An omitted
+  # window therefore echoes a clear bit even when its maximize intent remains.
+  for window, expected in adapter.presentedMaximized.mpairs:
+    if expected and adapter.model.windows[window].homeOutput in affected:
+      expected = false
   for logical in adapter.model.projectLayout(
     affected, outerGap, innerGap, adapter.model.settings.viewportOffset, physicalBounds
   ):
