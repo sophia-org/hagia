@@ -138,8 +138,9 @@ These have no substitute, and a missing one fails the gate: `nim`, `nph`, a C
 compiler, `java`, `jq`, `tla2tools.jar`, Alloy 6.2.0 and an admitted Z3. A
 system without Java can still run `nimble test`.
 
-**The vendored C SDK stops the gate everywhere but Linux today.** Its own tests
-run first, and at revision `93361918d` they do not compile elsewhere:
+**The vendored C SDK stops the gate on Darwin, OpenBSD, NetBSD, DragonFly and
+Redox today.** Its own tests run first, and at revision `93361918d` some do not
+compile outside Linux. For FreeBSD, 19 of 20 compile from Linux:
 
 | Needed in the SDK | By |
 | --- | --- |
@@ -147,23 +148,35 @@ run first, and at revision `93361918d` they do not compile elsewhere:
 | A peer credential adapter in the same file | OpenBSD, NetBSD, DragonFly, Redox |
 | `F_LOCK` renamed in `src/tests/lock_client_test.c`; `unistd.h` defines that name | Darwin, FreeBSD, OpenBSD, NetBSD |
 
-The gate then says so and runs no Hagia test. The changes come with the next SDK
-pin: vendored files change only by vendoring a published SDK revision. The rename
-is already published, in SDK commit `6122b60`. The adapters are not. On macOS the
-Mini has the Darwin adapter and the rename passing all 20 of the SDK's test
-programs in a separate copy. The `hagia` binary compiles neither file,
-so it can be built before then.
+The gate builds every SDK test program, names those that do not compile and runs
+the rest. The names must equal the list for that system in the table below. A
+program that newly fails to compile stops the gate, and so does a listed one that
+now compiles. `sophia_9p_client_test`, `launch_auth_test`, `wm_files_test` and
+`wm_session_test` cover the SDK code Hagia uses and are required everywhere. On a
+system without a peer credential adapter the SDK library itself does not compile,
+so none of them builds and no Hagia test runs.
+
+Vendored files change only by vendoring a published SDK revision. The rename is
+published in SDK commit `6122b60`. The Darwin adapter is not in a revision that
+Hagia can take yet; with it and the rename, the Mini has all 20 programs passing
+on macOS in a separate copy. SDK `6fe9d502f`, Sophia's pin, is no help on FreeBSD: its
+`src/image_producer/offers.c` does not compile there, which stops the library.
+The `hagia` binary compiles neither the adapter nor the lock test, so it can be
+built before then.
 
 One test may be skipped: "SIGTERM reaches Hagia as a PID namespace init", in
 `tests/tgraceful_stop.nim`, where `/usr/bin/unshare` or `/proc` is missing. It
-prints its reason. `tools/check_sophia_policy.sh` holds the one table of expected
-counts, prints `hagia_policy_skips` and fails on any other count:
+prints its reason. `tools/check_sophia_policy.sh` holds the one table of what
+each system may miss. It prints `hagia_sdk_tests`, one `hagia_sdk_left_out` line
+with the reason for each program left out, and `hagia_policy_skips`, and fails on
+any difference:
 
-| System | Expected skips |
-| --- | --- |
-| Linux | 0 |
-| Darwin, FreeBSD, OpenBSD, NetBSD, DragonFly, Redox | 1 |
-| Any other | refused until it is added |
+| System | Expected skips | SDK tests left out |
+| --- | --- | --- |
+| Linux | 0 | none |
+| FreeBSD | 1 | `lock_client_test` |
+| Darwin, OpenBSD, NetBSD, DragonFly, Redox | 1 | none listed; the library does not compile yet |
+| Any other | refused until it is added | |
 
 What was run where, as of 2026-12-26:
 
@@ -186,7 +199,7 @@ places still name a system:
   It compiles for FreeBSD, OpenBSD and NetBSD; DragonFly and Redox have the call
   too, untested. `declared(pipe2)` cannot replace the name: that module declares
   the call for every target, macOS included.
-- The skip table above, on purpose.
+- The table of expected skips and SDK tests above, on purpose.
 
 For Redox, from source only. Hagia needs `poll`, Unix stream sockets, `fcntl`,
 `sigaction` with a self-pipe, `fsync` on files and directories, `lstat` and a

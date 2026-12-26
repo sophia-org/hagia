@@ -4,14 +4,21 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 # The gate runs itself once under a log, so that every skipped test is counted.
-# This is the one table of how many skips each system may have. Tests decide by
-# probing for what they need, so a count that differs is a surprise and fails.
+# This is the one table of what each system may miss: how many skips, and which
+# of the vendored SDK's test programs do not compile there, one to a line with
+# the reason. Tests decide by probing for what they need, so any difference from
+# the table is a surprise and fails, also when a listed program now compiles.
 if [ "${1:-}" != --counted ]; then
     system=$(uname -s)
+    sdk_left_out=
     case "$system" in
         Linux) expected_skips=0 ;;
         # No PID namespaces: one test in tests/tgraceful_stop.nim.
-        Darwin | FreeBSD | OpenBSD | NetBSD | DragonFly | Redox) expected_skips=1 ;;
+        FreeBSD)
+            expected_skips=1
+            sdk_left_out='lock_client_test its F_LOCK is also a name in unistd.h'
+            ;;
+        Darwin | OpenBSD | NetBSD | DragonFly | Redox) expected_skips=1 ;;
         *)
             echo "$0 has no expected skip count for $system" >&2
             exit 1
@@ -23,11 +30,15 @@ if [ "${1:-}" != --counted ]; then
     export NIMTEST_COLOR=never NIMTEST_OUTPUT_LVL=PRINT_ALL
     {
         status=0
-        sh "$0" --counted || status=$?
+        sh "$0" --counted "$sdk_left_out" || status=$?
         echo "$status" >"$log_dir/status"
     } | tee "$log_dir/output"
     status=$(cat "$log_dir/status")
     [ "$status" -eq 0 ] || exit "$status"
+    [ -z "$sdk_left_out" ] || printf '%s\n' "$sdk_left_out" |
+        while read -r name reason; do
+            echo "hagia_sdk_left_out test=$name reason=\"$reason\""
+        done
     skips=$(grep -c '^ *\[SKIPPED\] ' "$log_dir/output" || true)
     echo "hagia_policy_skips count=$skips expected=$expected_skips"
     if [ "$skips" -ne "$expected_skips" ]; then
@@ -38,6 +49,7 @@ if [ "${1:-}" != --counted ]; then
     exit 0
 fi
 
+expected_left_out=$(printf '%s\n' "${2:-}" | cut -d ' ' -f 1)
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/hagia-policy.XXXXXXXX")
 trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
 cd "$root"
@@ -56,11 +68,10 @@ if [ -z "$gnu_make" ]; then
     echo "Hagia policy tests require GNU make, as make or gmake" >&2
     exit 1
 fi
-# The SDK's own check calls sha256sum. Vendored files are not edited, so without
-# that command its list is checked here and the rest of its check is run.
-sdk_check=check-files
+# The SDK's own digest check calls sha256sum. Vendored files are not edited, so
+# without that command its list is checked here.
 if command -v sha256sum >/dev/null 2>&1; then
-    sdk_check=check
+    "$gnu_make" -C "$sdk" check-spec
 elif command -v sha256 >/dev/null 2>&1; then
     (cd "$sdk" && while read -r digest name; do
         if [ "$(sha256 -q "$name")" != "$digest" ]; then
@@ -71,17 +82,54 @@ elif command -v sha256 >/dev/null 2>&1; then
 else
     (cd "$sdk" && shasum -a 256 -c spec/SHA256SUMS)
 fi
-if ! "$gnu_make" -C "$sdk" -j"$jobs" BUILD="$build_dir/c-sdk" "$sdk_check"; then
-    # Tell a system the SDK does not support from a test that failed. These two
-    # programs hold the code known to compile on some systems only.
-    if ! "$gnu_make" -C "$sdk" BUILD="$build_dir/c-sdk" \
-        "$build_dir/c-sdk/desktop_connection_test" \
-        "$build_dir/c-sdk/lock_client_test" >/dev/null 2>&1; then
-        echo "The vendored Sophia C SDK and its tests do not compile on $(uname -s)." >&2
-        echo "No Hagia test ran. docs/environment.md lists what the SDK needs." >&2
+# Build every SDK test program that compiles here, compare the rest with the
+# table, then run the built ones through the SDK's own check.
+sdk_tests=$(printf 'hagia-list:\n\t@echo $(FILE_TESTS)\n' |
+    "$gnu_make" -s --no-print-directory -C "$sdk" -f GNUmakefile -f - hagia-list)
+sdk_programs=
+for name in $sdk_tests; do
+    sdk_programs="$sdk_programs $build_dir/c-sdk/$name"
+done
+"$gnu_make" -k -C "$sdk" -j"$jobs" BUILD="$build_dir/c-sdk" $sdk_programs || true
+built=
+left_out=
+for name in $sdk_tests; do
+    if [ -x "$build_dir/c-sdk/$name" ]; then
+        built="$built $name"
+    else
+        left_out="$left_out $name"
     fi
+done
+sdk_surprise=
+# These four cover the SDK code that Hagia itself compiles.
+for name in sophia_9p_client_test launch_auth_test wm_files_test wm_session_test; do
+    case " $built " in
+        *" $name "*) ;;
+        *) sdk_surprise="$sdk_surprise
+$name is required on every system and did not build" ;;
+    esac
+done
+for name in $left_out; do
+    case " $(echo $expected_left_out) " in
+        *" $name "*) ;;
+        *) sdk_surprise="$sdk_surprise
+$name did not build and is not listed" ;;
+    esac
+done
+for name in $expected_left_out; do
+    case " $left_out " in
+        *" $name "*) ;;
+        *) sdk_surprise="$sdk_surprise
+$name is listed as left out but it builds, or the SDK no longer has it" ;;
+    esac
+done
+if [ -n "$sdk_surprise" ]; then
+    echo "The vendored SDK's tests on $(uname -s) differ from the table in $0:$sdk_surprise" >&2
+    echo "No SDK or Hagia test ran. docs/environment.md lists what the SDK needs." >&2
     exit 1
 fi
+"$gnu_make" -C "$sdk" BUILD="$build_dir/c-sdk" FILE_TESTS="${built# }" check-files
+echo "hagia_sdk_tests run=$(echo $built | wc -w | tr -d ' ') left_out=$(echo $left_out | wc -w | tr -d ' ')"
 nim c -r --hints:off --path:src --nimcache:"$build_dir/nimcache" \
     -o:"$build_dir/tdesktop-sdk" tests/tdesktop_sdk.nim
 nim c -r --hints:off --path:src --nimcache:"$build_dir/nimcache" \
