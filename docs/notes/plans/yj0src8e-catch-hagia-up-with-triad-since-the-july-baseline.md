@@ -152,6 +152,23 @@ migration take one chord for each bind (`src/config/profile.nim`).
 Accept what Sophia's grammar accepts: two to four steps separated by
 single spaces, and a `leader`. Nothing is needed from Sophia.
 
+## h029
+
+Hagia keeps one master ratio and one master count for every view, in
+the global policy settings. Triad keeps them for each tag. The roadmap
+recorded the difference when the keys were added on 2026-09-04 as "a
+refinement worth making once something needs it".
+
+h021 is what needs it. The width key now moves the master split, and it
+moves it on every workspace at once: widening the master on one
+workspace changes the layout of all the others. The weights h021 added
+do not have the fault, since each window holds its own.
+
+Move the ratio and the count to the view, with the profile's values as
+the default for a new view. `master-ratio`, `master-count` and the
+width key then act on the active view. This needs another checkpoint
+version; an older checkpoint gives every view the global values it had.
+
 ## Not determined
 
 - Whether Sophia promises one layout space for every output's position.
