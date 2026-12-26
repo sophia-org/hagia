@@ -187,7 +187,7 @@ What was run where, as of 2026-12-26:
 | PureDarwin | By the Mini: the same 41 tests at the older pin `2ba92d984`. |
 | FreeBSD 15.2, amd64 | The policy gate, `tools/check_sophia_policy.sh`, passes in a VM at `f10f7a4cd` with Hagia programs cross-built on Linux with Zig 0.16.0 and the SDK's C tests built there: 542 pass, one skip and one SDK test left out, both expected. `nimble verify` has not run there: no Nim build, format check or models. No session either. |
 | NetBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers. |
-| OpenBSD | Nothing run. The same compile fails in one file, which belongs to the dependency `nimcrypto`: `explicit_bzero` is undeclared. |
+| OpenBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers, with the `nim.cfg` line below. |
 | DragonFly | Nothing run. `nim check --os:dragonfly` accepts the source, which checks no header. |
 | Redox | Nothing run, and nothing can be built: Nim 2.4.4 has no such target. |
 
@@ -199,6 +199,9 @@ places still name a system:
   It compiles for FreeBSD, OpenBSD and NetBSD; DragonFly and Redox have the call
   too, untested. `declared(pipe2)` cannot replace the name: that module declares
   the call for every target, macOS included.
+- `nim.cfg` includes `string.h` in every C file on `openbsd` only. The dependency
+  `nimcrypto` takes `explicit_bzero` from `strings.h`, where OpenBSD does not
+  declare it.
 - The table of expected skips and SDK tests above, on purpose.
 
 Log times are wrong on the BSDs. The `chronicles` library asks for clock 5, which
