@@ -145,6 +145,31 @@ proc columnWindows*(
     if windowId in eligible and not model.windows[windowId].floating:
       result.add(windowId)
 
+proc tiledWindows*(
+    model: PolicyModel, outputId: OutputId, eligible: openArray[WindowId]
+): seq[WindowId] =
+  ## The windows a master-stack or grid layout places, in the order it does.
+  for columnId in model.tiledColumnIds(outputId):
+    result.add(model.columnWindows(columnId, eligible))
+
+proc resolvedLayout*(mode: LayoutMode, tiledCount: int): LayoutMode =
+  ## A mixed layout is a rule about which layout to run, not a geometry of its
+  ## own: a few windows read better as master and stack, more as a grid.
+  if mode != LayoutMode.tgmix:
+    mode
+  elif tiledCount <= 3:
+    LayoutMode.tile
+  else:
+    LayoutMode.grid
+
+proc centerTileSides*(stack: openArray[WindowId]): tuple[left, right: seq[WindowId]] =
+  ## Center-tile's stack joins its two sides alternately, so both fill evenly.
+  for index, windowId in stack:
+    if index mod 2 == 0:
+      result.left.add(windowId)
+    else:
+      result.right.add(windowId)
+
 proc visibleColumnIds*(model: PolicyModel, outputId: OutputId): seq[ColumnId] =
   ## The columns a layout would actually draw on an output: those holding at
   ## least one window the projection places.
@@ -184,6 +209,10 @@ proc defaultRowExtent*(model: PolicyModel): LayoutExtent =
 proc scrollsVertically*(model: PolicyModel, outputId: OutputId): bool =
   outputId in model.outputs and model.outputs[outputId].activeView in model.views and
     model.views[model.outputs[outputId].activeView].layout == LayoutMode.verticalScroller
+
+proc outputScrolls*(model: PolicyModel, outputId: OutputId): bool =
+  model.views[model.outputs[outputId].activeView].layout in
+    {LayoutMode.scroller, LayoutMode.verticalScroller}
 
 proc alongAxisDefaultExtent*(model: PolicyModel, outputId: OutputId): LayoutExtent =
   ## The default extent along whichever axis this view scrolls. A column's

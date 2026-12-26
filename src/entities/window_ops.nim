@@ -36,6 +36,7 @@ proc addWindow*(
     preferredOutput: homeOutput,
     column: column,
     heightScale: scaleOne,
+    tileWeight: scaleOne,
     capabilities: capabilities,
     constraints: constraints,
   )
@@ -332,6 +333,13 @@ proc setWindowHeightScale*(model: var PolicyModel, id: WindowId, scale: Scale) =
   if uint32(scale) < uint32(minimumScale):
     fail("window scale is too small")
   model.windows[id].heightScale = scale
+
+proc setWindowTileWeight*(model: var PolicyModel, id: WindowId, weight: Scale) =
+  if id notin model.windows:
+    fail("window does not exist")
+  if uint32(weight) notin uint32(minTileWeight) .. uint32(maxTileWeight):
+    fail("window tile weight is outside its bounds")
+  model.windows[id].tileWeight = weight
 
 proc setFloatingGeometry*(
     model: var PolicyModel, outputId: OutputId, windowId: WindowId, geometry: Rect

@@ -1,4 +1,4 @@
-import std/options
+import std/[options, sequtils]
 
 import ../policy/entity_store
 import ../types/[core, model]
@@ -49,11 +49,108 @@ proc alongAxisGeometry(
   let strip = viewed.scrollerStrip(outputId, outerGap, innerGap)
   (strip, max(1'i32, strip.usableWidth - innerGap), innerGap, vertical)
 
+proc tiledResizePlan(
+    model: PolicyModel, outputId: OutputId
+): tuple[hasStack, inMaster: bool, group: seq[WindowId]] =
+  ## What the resize keys can move for the focused window of a master-stack
+  ## layout: the master split when there is a stack beside it, and the windows
+  ## it shares its height with. Layouts with neither answer with nothing.
+  let output = model.outputs[outputId]
+  let eligible =
+    model.eligibleWindows(outputId).filterIt(not model.windows[it].minimized)
+  let tiled = model.tiledWindows(outputId, eligible)
+  let index = tiled.find(output.focusedWindow)
+  if index < 0:
+    return
+  let focused = model.windows[output.focusedWindow]
+  if focused.fullscreen or focused.maximized:
+    return
+  let layout = model.views[output.activeView].layout.resolvedLayout(tiled.len)
+  if layout notin
+      {LayoutMode.tile, LayoutMode.rightTile, LayoutMode.centerTile, LayoutMode.deck}:
+    return
+  let masterCount = max(1, min(model.settings.masterCount, tiled.len))
+  result.hasStack = tiled.len > masterCount
+  if layout == LayoutMode.deck:
+    # A deck leads with the focused window, so it is always a master, and the
+    # windows behind it share one rectangle rather than dividing one.
+    result.inMaster = true
+    return
+  result.inMaster = index < masterCount
+  if result.inMaster:
+    result.group = tiled[0 ..< masterCount]
+  elif layout == LayoutMode.centerTile:
+    let sides = centerTileSides(tiled[masterCount .. ^1])
+    result.group = if output.focusedWindow in sides.left: sides.left else: sides.right
+  else:
+    result.group = tiled[masterCount .. ^1]
+
+proc growTileShare(
+    model: var PolicyModel, group: openArray[WindowId], windowId: WindowId, delta: int
+) =
+  ## Move the window's share of its group by a twentieth per step, the step
+  ## every size key takes, and scale the others to fill the rest. A share stops
+  ## at one twentieth from either end. Weights are stored with a mean of one,
+  ## so a window that joins the group later takes an average share.
+  if group.len < 2:
+    return
+  var total = 0'i64
+  for id in group:
+    total += int64(uint32(model.windows[id].tileWeight))
+  let current = int64(uint32(model.windows[windowId].tileWeight))
+  let step = total div 20
+  # A crowded group can already hold shares outside the limits; a step must not
+  # pull one back past where it is, or shrinking would grow it.
+  let next =
+    clamp(current + step * int64(delta), min(current, step), max(current, total - step))
+  if next == current:
+    return
+  for id in group:
+    let share =
+      if id == windowId:
+        next
+      else:
+        int64(uint32(model.windows[id].tileWeight)) * (total - next) div
+          (total - current)
+    let weight = share * int64(group.len) * int64(uint32(scaleOne)) div total
+    model.setWindowTileWeight(
+      id,
+      Scale(
+        uint32(
+          clamp(weight, int64(uint32(minTileWeight)), int64(uint32(maxTileWeight)))
+        )
+      ),
+    )
+
+proc adjustMasterRatio*(model: var PolicyModel, delta: int) =
+  ## How much width the master area takes. The step is the same fifth-of-a-
+  ## twentieth used for column and window scaling, so every size key in Hagia
+  ## moves by the same amount.
+  let adjusted = adjustedScale(model.settings.masterRatio, delta, scaleOne)
+  model.settings.masterRatio =
+    if uint32(adjusted) < uint32(minMasterRatio):
+      minMasterRatio
+    elif uint32(adjusted) > uint32(maxMasterRatio):
+      maxMasterRatio
+    else:
+      adjusted
+
 proc adjustFocusedColumn*(model: var PolicyModel, outputId: OutputId, delta: int) =
   if outputId notin model.outputs:
     fail("column output does not exist")
   let window = model.outputs[outputId].focusedWindow
   if window == nullWindowId:
+    return
+  if not model.outputScrolls(outputId):
+    # Only a scroller shows a column's width, so no other layout may change it.
+    let plan = model.tiledResizePlan(outputId)
+    if plan.hasStack:
+      model.adjustMasterRatio(
+        if plan.inMaster:
+          delta
+        else:
+          -delta
+      )
     return
   let column = model.windows[window].column
   # A step is proportional, so a column holding fixed pixels converts on the
@@ -91,6 +188,9 @@ proc adjustFocusedWindow*(model: var PolicyModel, outputId: OutputId, delta: int
   let window = model.outputs[outputId].focusedWindow
   if window == nullWindowId:
     return
+  if not model.outputScrolls(outputId):
+    model.growTileShare(model.tiledResizePlan(outputId).group, window, delta)
+    return
   model.setWindowHeightScale(
     window, adjustedScale(model.windows[window].heightScale, delta, scaleOne)
   )
@@ -100,19 +200,6 @@ proc adjustMasterCount*(model: var PolicyModel, delta: int) =
   ## wrapped: asking for fewer than one master is asking for no layout.
   model.settings.masterCount =
     max(1, min(maxMasterCount, model.settings.masterCount + delta))
-
-proc adjustMasterRatio*(model: var PolicyModel, delta: int) =
-  ## How much width the master area takes. The step is the same fifth-of-a-
-  ## twentieth used for column and window scaling, so every size key in Hagia
-  ## moves by the same amount.
-  let adjusted = adjustedScale(model.settings.masterRatio, delta, scaleOne)
-  model.settings.masterRatio =
-    if uint32(adjusted) < uint32(minMasterRatio):
-      minMasterRatio
-    elif uint32(adjusted) > uint32(maxMasterRatio):
-      maxMasterRatio
-    else:
-      adjusted
 
 proc adjustGaps*(model: var PolicyModel, delta: int) =
   ## Change ordinary spacing by the configured step, preserving struts. Adjusting gaps

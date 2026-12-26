@@ -172,6 +172,16 @@ index, and refuses the empty `default-column-width` niri accepts, because
 Hagia's projection cannot learn a width from a committed frame. No niri
 implementation, runtime, or dependency is copied.
 
+Tiled keyboard resize reviews Triad's `src/systems/placement.nim`
+(`tiledResizePlan`, `growTileWeight`, `resizeTiledWindow`),
+`src/entities/window_ops.nim`, `src/janet/bundled_layouts/common.janet` and the
+tile, right-tile and center-tile layouts beside it, and
+`tests/tcore_window_movement.nim` at `b71dc57869e15d9a4a4f394b7df0914d2d87af28`,
+with the restore test of `3873446ed01ecfa55b6fae668ea8d3af122dfd40`. Hagia
+reimplements the group shares with Q16.16 weights and integer geometry. It keeps
+its own step of one twentieth and its one master ratio for all views, where Triad
+keeps a ratio for each tag. Pointer resize of tiled windows is not ported.
+
 Overview policy reviews Triad's `docs/triad-overview-navigation.md` and
 `src/systems/overview_geometry.nim` at
 `fb8fb27ec294e0fe2361375de0b2fa8c08be0ca9`. Hagia independently implements

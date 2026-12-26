@@ -517,17 +517,6 @@ proc projectScroller*(
     model.selectFocus(output.get(), eligible, projection)
     result.add(projection)
 
-proc tiledWindows(
-    model: PolicyModel, outputId: OutputId, eligible: openArray[WindowId]
-): seq[WindowId] =
-  for columnId in model.columnOrder:
-    let column = model.columns[columnId]
-    if column.homeOutput != outputId:
-      continue
-    for windowId in column.windows:
-      if windowId in eligible and not model.windows[windowId].floating:
-        result.add(windowId)
-
 proc appendPlacement(
     model: PolicyModel,
     windowId: WindowId,
@@ -586,24 +575,37 @@ proc stackColumn(
     area: Rect,
     gap: int32,
     projection: var LogicalOutputProjection,
+    weighted = true,
 ) =
-  ## Share one rectangle vertically between windows, giving the last the
-  ## remainder so rounding never leaves a gap the layout did not ask for.
+  ## Share one rectangle vertically between windows by tile weight, giving the
+  ## last the remainder so rounding never leaves a gap the layout did not ask
+  ## for. Every window is given one pixel before the weights divide the rest,
+  ## so no weight can starve one; equal weights give the equal split.
   if windows.len == 0:
     return
   let gaps = int64(gap) * int64(windows.len - 1)
   if gaps >= int64(area.height):
     raise newException(PolicyStateError, "tile gaps consume the stack")
-  let baseHeight = int32((int64(area.height) - gaps) div windows.len)
-  if baseHeight <= 0:
+  let spare = int64(area.height) - gaps - int64(windows.len)
+  if spare < 0:
     raise newException(PolicyStateError, "tile stack is too short for its windows")
+  var weights: seq[int64]
+  var total = 0'i64
+  for windowId in windows:
+    let weight =
+      if weighted:
+        model.windows[windowId].tileWeight
+      else:
+        scaleOne
+    weights.add(int64(uint32(weight)))
+    total += weights[^1]
   var y = area.y
   for index, windowId in windows:
     let height =
       if index == windows.high:
         area.y + area.height - y
       else:
-        baseHeight
+        int32(1 + spare * weights[index] div total)
     model.appendPlacement(
       windowId, Rect(x: area.x, y: y, width: area.width, height: height), projection
     )
@@ -664,13 +666,7 @@ proc projectNative(
   let bounds = model.layoutWorkArea(outputId).usableBounds(outerGap)
   let gap = max(0'i32, innerGap)
   result.output = outputId
-  # A mixed layout is a rule about which layout to run, not a geometry of its
-  # own: a few windows read better as master and stack, more as a grid.
-  let resolved =
-    if mode == LayoutMode.tgmix:
-      if tiled.len <= 3: LayoutMode.tile else: LayoutMode.grid
-    else:
-      mode
+  let resolved = mode.resolvedLayout(tiled.len)
   case resolved
   of LayoutMode.scroller, LayoutMode.verticalScroller:
     raise newException(PolicyStateError, "scrolling layout entered native projection")
@@ -797,12 +793,7 @@ proc projectNative(
     if tiled.len <= masterCount:
       model.stackColumn(tiled, bounds, gap, result)
     elif tiled.len > 0:
-      var left, right: seq[WindowId]
-      for index in masterCount .. tiled.high:
-        if (index - masterCount) mod 2 == 0:
-          left.add(tiled[index])
-        else:
-          right.add(tiled[index])
+      let (left, right) = centerTileSides(tiled[masterCount .. ^1])
       let sideGaps = gap * (if right.len > 0: 2'i32 else: 1'i32)
       if sideGaps >= bounds.width:
         raise newException(PolicyStateError, "tile gap consumes the viewport")
@@ -849,7 +840,7 @@ proc projectNative(
     var ordered = focusedFirst(tiled, output.focusedWindow)
     let masterCount = max(1, min(model.settings.masterCount, ordered.len))
     if ordered.len <= masterCount:
-      model.stackColumn(ordered, bounds, gap, result)
+      model.stackColumn(ordered, bounds, gap, result, weighted = false)
     elif ordered.len > 0:
       if gap >= bounds.width:
         raise newException(PolicyStateError, "deck gap consumes the viewport")
@@ -863,6 +854,7 @@ proc projectNative(
         Rect(x: bounds.x, y: bounds.y, width: masterWidth, height: bounds.height),
         gap,
         result,
+        weighted = false,
       )
       let shared = Rect(
         x: bounds.x + masterWidth + gap,

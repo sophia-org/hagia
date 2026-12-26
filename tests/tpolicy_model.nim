@@ -1391,6 +1391,149 @@ suite "Hagia private policy model":
     check model.settings.masterRatio == minMasterRatio
     model.validate()
 
+  test "resize keys move the master split and the focused window's share":
+    # tile, right-tile and center-tile divide a stack's height by weight, and
+    # a positive step always grows the focused window, on either side.
+    for layout in [LayoutMode.tile, LayoutMode.rightTile, LayoutMode.centerTile]:
+      checkpoint($layout)
+      var model = initPolicyModel()
+      let output = model.addOutput(Rect(width: 1000, height: 800))
+      var windows: seq[WindowId]
+      for _ in 0 ..< 5:
+        windows.add(model.addWindow(output, focusableCapabilities(), SizeConstraints()))
+      model.views[model.outputs[output].activeView].layout = layout
+      proc shown(id: WindowId): Rect =
+        for placement in model.projectLayout([output])[0].placements:
+          if placement.window == id:
+            return placement.geometry
+
+      # The master and the second window: a master and a member of the stack.
+      for focused in [windows[0], windows[1]]:
+        model.setFocus(output, focused)
+        let before = focused.shown()
+        model.applyAction(output, PolicyAction.growColumn)
+        check focused.shown().width > before.width
+        model.applyAction(output, PolicyAction.shrinkColumn)
+        check focused.shown().width == before.width
+
+      let sharing = windows[3]
+      let alone = windows[0].shown()
+      let before = windows[1].shown()
+      let neighbour = sharing.shown()
+      check neighbour.x == before.x
+      model.applyAction(output, PolicyAction.growWindow)
+      check windows[1].shown().height > before.height
+      check sharing.shown().height < neighbour.height
+      # A lone master shares its height with nobody and keeps it.
+      check windows[0].shown() == alone
+      model.applyAction(output, PolicyAction.shrinkWindow)
+      check abs(windows[1].shown().height - before.height) <= 1
+
+      # Held down, neither direction starves a window or breaks the split.
+      for action in [PolicyAction.growWindow, PolicyAction.shrinkWindow]:
+        for _ in 0 ..< 60:
+          model.applyAction(output, action)
+        model.validate()
+        for placement in model.projectLayout([output])[0].placements:
+          check placement.geometry.height >= 8
+
+  test "a crowded stack never grows from a shrink":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 1000, height: 2500))
+    var last: WindowId
+    for _ in 0 ..< 26:
+      last = model.addWindow(output, focusableCapabilities(), SizeConstraints())
+    model.views[model.outputs[output].activeView].layout = LayoutMode.tile
+    model.setFocus(output, last)
+    # Each of twenty-five shares is already under the twentieth a step stops at.
+    let before = model.projectLayout([output])[0].placements[^1].geometry.height
+    model.applyAction(output, PolicyAction.shrinkWindow)
+    check model.projectLayout([output])[0].placements[^1].geometry.height <= before
+    model.applyAction(output, PolicyAction.growWindow)
+    check model.projectLayout([output])[0].placements[^1].geometry.height > before
+
+  test "resize keys leave the hidden scroller sizes alone":
+    for layout in LayoutMode:
+      if layout in {LayoutMode.scroller, LayoutMode.verticalScroller}:
+        continue
+      checkpoint($layout)
+      var model = initPolicyModel()
+      let output = model.addOutput(Rect(width: 1000, height: 800))
+      for _ in 0 ..< 3:
+        let window = model.addWindow(output, focusableCapabilities(), SizeConstraints())
+        model.setFocus(output, window)
+      let view = model.outputs[output].activeView
+      let window = model.outputs[output].focusedWindow
+      let column = model.windows[window].column
+      let scroller = model.projectLayout([output])[0]
+      model.setLayout(output, layout)
+      for action in [PolicyAction.growColumn, PolicyAction.growWindow]:
+        model.applyAction(output, action)
+        model.applyAction(output, action)
+      check model.columns[column].width.kind == LayoutExtentKind.automatic
+      check model.windows[window].heightScale == scaleOne
+      model.views[view].layout = LayoutMode.scroller
+      check model.projectLayout([output])[0] == scroller
+      model.validate()
+
+  test "resize keys leave a deck's shared height, a grid and a maximized tile alone":
+    for (layout, maximized) in {
+      LayoutMode.deck: false,
+      LayoutMode.grid: false,
+      LayoutMode.monocle: false,
+      LayoutMode.tile: true,
+    }:
+      checkpoint($layout)
+      var model = initPolicyModel()
+      let output = model.addOutput(Rect(width: 1000, height: 800))
+      model.settings.masterCount = 2
+      for _ in 0 ..< 4:
+        let window = model.addWindow(output, focusableCapabilities(), SizeConstraints())
+        model.setFocus(output, window)
+      model.setLayout(output, layout)
+      model.windows[model.outputs[output].focusedWindow].maximized = maximized
+      let before = model.projectLayout([output])[0]
+      model.applyAction(output, PolicyAction.growWindow)
+      check model.projectLayout([output])[0] == before
+      model.applyAction(output, PolicyAction.growColumn)
+      # Only a deck has a split to move here, and its focused window leads.
+      check (model.projectLayout([output])[0] != before) == (layout == LayoutMode.deck)
+
+  test "a tile weight survives a checkpoint and an older one restores equal shares":
+    let output = SnapshotOutput(output: 10, generation: 1, width: 1000, height: 800)
+    var adapter = initPolicyAdapter()
+    adapter.reconcile(
+      snapshot(1, @[output], @[surface(1, 10), surface(2, 10), surface(3, 10)])
+    )
+    var model = adapter.model()
+    let logical = model.outputIds()[0]
+    model.setLayout(logical, LayoutMode.tile)
+    model.setFocus(logical, model.windowIds()[1])
+    let equal = model.projectLayout([logical])[0]
+    model.applyAction(logical, PolicyAction.growWindow)
+    let resized = model.projectLayout([logical])[0]
+    check resized != equal
+
+    var payload = parseJson(adapter.checkpointPayload().dumpCheckpointJson())
+    payload["windows"] = toJson(
+      @[
+        model.windows[WindowId(1)],
+        model.windows[WindowId(2)],
+        model.windows[WindowId(3)],
+      ]
+    )
+    payload["views"][0]["layout"] = toJson(LayoutMode.tile)
+    let banner = adapter.checkpointPayload().split('\n', 1)[0] & "\n"
+    let restored = restoreCheckpointPayload(banner & $payload)
+    check restored.model().projectLayout([logical])[0].placements == resized.placements
+
+    payload["schema"] = %19
+    for window in payload["windows"]:
+      if window.hasKey("tileWeight"):
+        window.delete("tileWeight")
+    let migrated = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-19\n" & $payload)
+    check migrated.model().projectLayout([logical])[0].placements == equal.placements
+
   test "toggling gaps hides them without forgetting them":
     var model = initPolicyModel()
     let output = model.addOutput(Rect(width: 1000, height: 800))
@@ -2009,11 +2152,11 @@ suite "Sophia snapshot adapter":
       ]:
         view.delete(field)
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-11\n" & $payload)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-19\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
     var corrupt = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     corrupt["views"][0]["openingOffset"] = %int64(low(int32))
     expect PolicyStateError:
-      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-19\n" & $corrupt)
+      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-20\n" & $corrupt)
 
   test "a private checkpoint remains a candidate until complete reconciliation":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)
@@ -2135,9 +2278,9 @@ suite "Sophia snapshot adapter":
     # restore path accepts, otherwise the dump describes something the running
     # session would never load.
     let printed = loaded.get().checkpointPayload().dumpCheckpointJson()
-    check parseJson(printed)["schema"].getInt() == 19
+    check parseJson(printed)["schema"].getInt() == 20
     let reparsed =
-      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-19\n" & $parseJson(printed))
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-20\n" & $parseJson(printed))
     check reparsed.logicalWindow(1, 1) == logicalWindow
 
     writeFile(path, "not a checkpoint")
@@ -2568,7 +2711,7 @@ suite "tab checkpoint compatibility":
       viewNode.delete("viewportOffsetY")
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-4\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-19\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
 
   test "version 8 migrates forward, a maximized column becoming a flagged one":
     ## Version 8 stored "maximized" as a width, so the width the column had
@@ -2590,7 +2733,7 @@ suite "tab checkpoint compatibility":
 
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-8\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-19\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
     let migrated = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     for columnNode in migrated["columns"]:
       check columnNode["fullWidth"].getBool()
@@ -2619,7 +2762,7 @@ suite "tab checkpoint compatibility":
 
       let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-7\n" & $payload)
       check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-19\n")
+      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
 
   test "version 5 migrates forward, its trees gaining an empty preselect":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)

@@ -290,7 +290,8 @@ proc validate*(model: PolicyModel) =
     if window.id != windowId or window.homeOutput notin model.outputs or
         window.preferredOutput == nullOutputId or window.column notin model.columns or
         model.windowTagIds(windowId).len == 0 or
-        uint32(window.heightScale) < uint32(minimumScale):
+        uint32(window.heightScale) < uint32(minimumScale) or
+        uint32(window.tileWeight) notin uint32(minTileWeight) .. uint32(maxTileWeight):
       fail("policy window is invalid")
     if window.parent == windowId or
         (window.parent != nullWindowId and window.parent notin model.windows):

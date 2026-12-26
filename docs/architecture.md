@@ -138,6 +138,15 @@ the selected gap model, one uniform gap, and four struts; versions 4 through 15
 migrate to legacy settings. Gap actions change ordinary spacing only. Edge
 maximization and fullscreen bypass struts, retaining their original bounds.
 
+The resize keys act on what the layout shows. In tile, right-tile and
+center-tile, and in mixed while it is a tile, width moves the master ratio and
+height moves the focused window's share of its master or stack group; a positive
+step always grows the focused window. A deck has the width half only. Fullscreen
+and maximized windows, grids, monocle, spiral and the tree layouts ignore both
+keys, and only a scroller changes column widths and scroller heights. Each window
+keeps its share as a relative tile weight. Checkpoint version 20 stores it; older
+checkpoints restore equal shares.
+
 Columns are stable logical entities. Each view retains its native layout
 selection independently of dense storage order. Widths use bounded Q16.16
 scales and 64-bit intermediate arithmetic. All layout families emit final

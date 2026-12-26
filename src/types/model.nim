@@ -85,6 +85,10 @@ type
     kind*: WindowKind
     parent*: WindowId
     heightScale*: Scale
+    ## This window's share of its master or stack group in the tile layouts,
+    ## relative to the group's other weights. The scroller's `heightScale` is a
+    ## separate fact, so resizing in one layout leaves the other as it was.
+    tileWeight*: Scale
     floating*: bool
     floatingGeometry*: Rect
     ## Whether `floatingGeometry`'s position is a rule or a decision. The size
@@ -354,6 +358,9 @@ const
   # A master area narrower than a tenth or wider than nine tenths stops being
   # a master area, so the ratio is bounded rather than merely positive.
   minMasterRatio* = Scale(6554)
+  # A tile weight is relative, so these only keep the group's sum meaningful.
+  minTileWeight* = Scale(656)
+  maxTileWeight* = Scale(6553600)
   maxMasterRatio* = Scale(58982)
   defaultMasterRatio* = Scale(32768)
   defaultColumnWidth* =

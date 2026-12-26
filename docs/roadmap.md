@@ -355,6 +355,9 @@ move lands where the user saw the window.
   profile keys with paired increase/decrease actions. Both are global rather
   than per-view; Triad keeps them per tag, which is a refinement worth making
   once something needs it.
+- [x] Keyboard resize in the master-stack layouts, with a weight kept for each
+  window. The bound keys used to do nothing visible there and change the hidden
+  scroller sizes instead.
 - [x] Runtime gap adjustment. `increase-gaps`/`decrease-gaps` step by the
   configured `gap-step`, and `toggle-gaps` hides the configured gaps without
   discarding them. Projections read `effectiveGaps`, so hidden gaps stay
