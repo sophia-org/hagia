@@ -79,7 +79,7 @@ type
     tag*: uint16
     case kind*: NinepReplyKind
     of NinepReplyKind.lerror:
-      errno*: uint32
+      errorNumber*: uint32
     of NinepReplyKind.version:
       msize*: uint32
       version*: string

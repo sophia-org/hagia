@@ -169,7 +169,7 @@ proc submit*(peer: WmFileTestPeer, bytes: seq[byte]) =
       peer.write(4, 0, submit)
       return
     except NinepRemoteError as error:
-      if error.errno != 11:
+      if error.errorNumber != 11:
         raise
       requirePeer(getMonoTime() < deadline, "submit permission deadline")
       # Refused custody is retryable; a bounded test peer backs off instead of

@@ -197,8 +197,8 @@ proc decodeReply*(data: openArray[byte], msize: uint32): NinepReply =
     result.msize = data.readU32(offset)
     result.version = data.readString(offset)
   of NinepReplyKind.lerror:
-    result.errno = data.readU32(offset)
-    if result.errno == 0:
+    result.errorNumber = data.readU32(offset)
+    if result.errorNumber == 0:
       malformed("Rlerror cannot report success")
   of NinepReplyKind.attach:
     result.attached = data.readQid(offset)

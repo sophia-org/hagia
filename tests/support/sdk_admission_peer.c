@@ -1,4 +1,3 @@
-#define _POSIX_C_SOURCE 200809L
 #include "sdk_admission_peer.h"
 #include "../../vendor/sophia-desktop-sdk/source/src/tests/wm_session_peer.h"
 #include <time.h>

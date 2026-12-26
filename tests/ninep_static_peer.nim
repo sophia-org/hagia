@@ -27,7 +27,9 @@ proc refused(client: NinepClient, request: NinepRequest, errno: uint32) =
   try:
     discard client.call(request)
   except NinepRemoteError as error:
-    require(error.errno == errno, "unexpected refusal errno: " & $error.errno)
+    require(
+      error.errorNumber == errno, "unexpected refusal errno: " & $error.errorNumber
+    )
     return
   raise newException(IOError, "static export accepted an operation expected to refuse")
 
@@ -126,7 +128,8 @@ proc run(path: string) =
   let clunking = peer.sendRequest(NinepRequest(kind: NinepRequestKind.clunk, fid: 5))
   let ended = peer.receiveReply()
   require(
-    ended.tag == reading and ended.kind == NinepReplyKind.lerror and ended.errno == 9,
+    ended.tag == reading and ended.kind == NinepReplyKind.lerror and
+      ended.errorNumber == 9,
     "clunk did not settle the blocked read",
   )
   let clunked = peer.receiveReply()

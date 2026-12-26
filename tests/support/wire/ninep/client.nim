@@ -20,7 +20,7 @@ import ./codec
 type
   NinepClientError* = object of CatchableError
   NinepRemoteError* = object of NinepClientError
-    errno*: uint32
+    errorNumber*: uint32
 
   NinepClient* = ref object
     socket: Socket
@@ -272,8 +272,9 @@ proc call*(
   discard client.sendRequest(request, expires)
   result = client.receiveReply(expires)
   if result.kind == NinepReplyKind.lerror:
-    var error = newException(NinepRemoteError, "9P operation refused: " & $result.errno)
-    error.errno = result.errno
+    var error =
+      newException(NinepRemoteError, "9P operation refused: " & $result.errorNumber)
+    error.errorNumber = result.errorNumber
     raise error
 
 proc tryReceiveReply*(

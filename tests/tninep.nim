@@ -430,7 +430,7 @@ suite "bounded direct 9P client":
       discard client.call(NinepRequest(kind: NinepRequestKind.clunk, fid: 2))
       check false
     except NinepRemoteError as error:
-      check error.errno == 116
+      check error.errorNumber == 116
     check client.pendingCount() == 0
     check client.negotiatedMsize() == 4096
 
