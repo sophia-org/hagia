@@ -1562,6 +1562,27 @@ suite "Hagia private policy model":
       check model.projectLayout([output])[0] == scroller
       model.validate()
 
+  test "column width keys leave the hidden scroller widths alone":
+    # Only a scroller shows a column's width, so elsewhere these keys change
+    # something the user cannot see until the layout goes back.
+    for action in [
+      PolicyAction.maximizeColumn, PolicyAction.cycleColumnWidth,
+      PolicyAction.cycleColumnWidthBack, PolicyAction.expandColumnToAvailableWidth,
+    ]:
+      for layout in LayoutMode:
+        if layout in {LayoutMode.scroller, LayoutMode.verticalScroller}:
+          continue
+        var model = initPolicyModel()
+        let output = model.addOutput(Rect(width: 1000, height: 800))
+        let window = model.addWindow(output, focusableCapabilities(), SizeConstraints())
+        model.setFocus(output, window)
+        let column = model.windows[window].column
+        let before = model.columns[column]
+        model.setLayout(output, layout)
+        model.applyAction(output, action)
+        checkpoint($action & " in " & $layout)
+        check model.columns[column] == before
+
   test "resize keys leave a deck's shared height, a grid and a maximized tile alone":
     for (layout, maximized) in {
       LayoutMode.deck: false,

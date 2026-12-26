@@ -143,7 +143,8 @@ center-tile, and in mixed while it is a tile, width moves the master ratio and
 height moves the focused window's share of its master or stack group; a positive
 step always grows the focused window. A deck has the width half only. Fullscreen
 and maximized windows, grids, monocle, spiral and the tree layouts ignore both
-keys, and only a scroller changes column widths and scroller heights. Each window
+keys, and only a scroller changes column widths and scroller heights. The keys
+that maximize, cycle or expand a column do nothing outside a scroller. Each window
 keeps its share as a relative tile weight. Checkpoint version 20 stores it; older
 checkpoints restore equal shares.
 
