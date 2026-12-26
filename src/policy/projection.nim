@@ -660,6 +660,7 @@ proc projectNative(
     physical = Rect(),
 ): LogicalOutputProjection =
   let output = model.outputs[outputId]
+  let view = model.views[output.activeView]
   let eligible =
     model.eligibleWindows(outputId).filterIt(not model.windows[it].minimized)
   let tiled = model.tiledWindows(outputId, eligible)
@@ -683,18 +684,17 @@ proc projectNative(
       if index == tiled.high:
         model.appendPlacement(windowId, area, result)
         break
-      let (taken, rest) = area.spiralSplit(index mod 4, model.settings.masterRatio, gap)
+      let (taken, rest) = area.spiralSplit(index mod 4, view.masterRatio, gap)
       model.appendPlacement(windowId, taken, result)
       area = rest
   of LayoutMode.tile:
-    let masterCount = max(1, min(model.settings.masterCount, tiled.len))
+    let masterCount = max(1, min(view.masterCount, tiled.len))
     if tiled.len <= masterCount:
       model.stackColumn(tiled, bounds, gap, result)
     elif tiled.len > 0:
       if gap >= bounds.width:
         raise newException(PolicyStateError, "tile gap consumes the viewport")
-      let masterWidth =
-        max(1'i32, (bounds.width - gap).scaledExtent(model.settings.masterRatio))
+      let masterWidth = max(1'i32, (bounds.width - gap).scaledExtent(view.masterRatio))
       let stackWidth = bounds.width - gap - masterWidth
       if stackWidth <= 0:
         raise newException(PolicyStateError, "tile master consumes the viewport")
@@ -758,14 +758,13 @@ proc projectNative(
         )
   of LayoutMode.rightTile:
     # Tile mirrored: the stack takes the left, the master the right.
-    let masterCount = max(1, min(model.settings.masterCount, tiled.len))
+    let masterCount = max(1, min(view.masterCount, tiled.len))
     if tiled.len <= masterCount:
       model.stackColumn(tiled, bounds, gap, result)
     elif tiled.len > 0:
       if gap >= bounds.width:
         raise newException(PolicyStateError, "tile gap consumes the viewport")
-      let masterWidth =
-        max(1'i32, (bounds.width - gap).scaledExtent(model.settings.masterRatio))
+      let masterWidth = max(1'i32, (bounds.width - gap).scaledExtent(view.masterRatio))
       let stackWidth = bounds.width - gap - masterWidth
       if stackWidth <= 0:
         raise newException(PolicyStateError, "tile master consumes the viewport")
@@ -789,7 +788,7 @@ proc projectNative(
   of LayoutMode.centerTile:
     # The master sits between two stacks, which the remaining windows join
     # alternately so both sides fill evenly.
-    let masterCount = max(1, min(model.settings.masterCount, tiled.len))
+    let masterCount = max(1, min(view.masterCount, tiled.len))
     if tiled.len <= masterCount:
       model.stackColumn(tiled, bounds, gap, result)
     elif tiled.len > 0:
@@ -798,7 +797,7 @@ proc projectNative(
       if sideGaps >= bounds.width:
         raise newException(PolicyStateError, "tile gap consumes the viewport")
       let masterWidth =
-        max(1'i32, (bounds.width - sideGaps).scaledExtent(model.settings.masterRatio))
+        max(1'i32, (bounds.width - sideGaps).scaledExtent(view.masterRatio))
       let sideTotal = bounds.width - sideGaps - masterWidth
       if sideTotal <= 0:
         raise newException(PolicyStateError, "tile master consumes the viewport")
@@ -838,14 +837,13 @@ proc projectNative(
     # Placements are ordered bottom to top, so the last window added is the one
     # on show; the focused window leads, which puts it in the master area.
     var ordered = focusedFirst(tiled, output.focusedWindow)
-    let masterCount = max(1, min(model.settings.masterCount, ordered.len))
+    let masterCount = max(1, min(view.masterCount, ordered.len))
     if ordered.len <= masterCount:
       model.stackColumn(ordered, bounds, gap, result, weighted = false)
     elif ordered.len > 0:
       if gap >= bounds.width:
         raise newException(PolicyStateError, "deck gap consumes the viewport")
-      let masterWidth =
-        max(1'i32, (bounds.width - gap).scaledExtent(model.settings.masterRatio))
+      let masterWidth = max(1'i32, (bounds.width - gap).scaledExtent(view.masterRatio))
       let stackWidth = bounds.width - gap - masterWidth
       if stackWidth <= 0:
         raise newException(PolicyStateError, "deck master consumes the viewport")

@@ -583,13 +583,13 @@ proc applyAction*(model: var PolicyModel, output: OutputId, action: PolicyAction
   of PolicyAction.swapWithView1 .. PolicyAction.swapWithView9:
     model.swapWithViewSlot(output, ord(action) - ord(PolicyAction.swapWithView1) + 1)
   of PolicyAction.increaseMasterCount:
-    model.adjustMasterCount(1)
+    model.adjustMasterCount(output, 1)
   of PolicyAction.decreaseMasterCount:
-    model.adjustMasterCount(-1)
+    model.adjustMasterCount(output, -1)
   of PolicyAction.increaseMasterRatio:
-    model.adjustMasterRatio(1)
+    model.adjustMasterRatio(output, 1)
   of PolicyAction.decreaseMasterRatio:
-    model.adjustMasterRatio(-1)
+    model.adjustMasterRatio(output, -1)
   of PolicyAction.increaseGaps:
     model.adjustGaps(1)
   of PolicyAction.decreaseGaps:

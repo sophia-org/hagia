@@ -352,9 +352,8 @@ move lands where the user saw the window.
   undoes it, and a round-trip test pins that.
 
 - [x] Tile master count and ratio, as `master-count` and `master-ratio`
-  profile keys with paired increase/decrease actions. Both are global rather
-  than per-view; Triad keeps them per tag, which is a refinement worth making
-  once something needs it.
+  profile keys with paired increase/decrease actions. Each view keeps its own
+  pair, as each tag does in Triad; the profile gives the starting values.
 - [x] Keyboard resize in the master-stack layouts, with a weight kept for each
   window. The bound keys used to do nothing visible there and change the hidden
   scroller sizes instead.

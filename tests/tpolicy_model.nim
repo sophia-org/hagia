@@ -1379,17 +1379,103 @@ suite "Hagia private policy model":
   test "master settings stay inside their bounds however hard a key is held":
     var model = initPolicyModel()
     let output = model.addOutput(Rect(width: 1000, height: 800))
+    let view = model.outputs[output].activeView
     for _ in 0 ..< 20:
       model.applyAction(output, PolicyAction.increaseMasterCount)
       model.applyAction(output, PolicyAction.increaseMasterRatio)
-    check model.settings.masterCount == maxMasterCount
-    check model.settings.masterRatio == maxMasterRatio
+    check model.views[view].masterCount == maxMasterCount
+    check model.views[view].masterRatio == maxMasterRatio
     for _ in 0 ..< 40:
       model.applyAction(output, PolicyAction.decreaseMasterCount)
       model.applyAction(output, PolicyAction.decreaseMasterRatio)
-    check model.settings.masterCount == 1
-    check model.settings.masterRatio == minMasterRatio
+    check model.views[view].masterCount == 1
+    check model.views[view].masterRatio == minMasterRatio
     model.validate()
+
+  test "each view keeps its own master area":
+    var model = initPolicyModel()
+    model.settings.masterCount = 2
+    let output = model.addOutput(Rect(width: 1000, height: 800))
+    model.reconcilePolicySettings()
+    for slot in [2, 1]:
+      model.applyAction(
+        output,
+        if slot == 2: PolicyAction.activateView2 else: PolicyAction.activateView1,
+      )
+      for _ in 0 ..< 4:
+        discard model.addWindow(output, focusableCapabilities(), SizeConstraints())
+      model.applyAction(output, PolicyAction.selectTileLayout)
+    let first = model.projectLayout([output])[0]
+    check first.placements[0].geometry == Rect(width: 500, height: 400)
+    model.applyAction(output, PolicyAction.activateView2)
+    let second = model.projectLayout([output])[0]
+
+    for action in [
+      PolicyAction.growColumn, PolicyAction.shrinkColumn,
+      PolicyAction.increaseMasterRatio, PolicyAction.decreaseMasterRatio,
+      PolicyAction.increaseMasterCount, PolicyAction.decreaseMasterCount,
+    ]:
+      checkpoint($action)
+      var changed = model.clone()
+      changed.setFocus(output, second.placements[0].window)
+      changed.applyAction(output, action)
+      check changed.projectLayout([output])[0].placements != second.placements
+      changed.applyAction(output, PolicyAction.activateView1)
+      check changed.projectLayout([output])[0].placements == first.placements
+      changed.validate()
+
+  test "a profile's master area reaches new and empty views only":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 1000, height: 800))
+    let other = model.addOutput(Rect(x: 1000, width: 1000, height: 800))
+    model.reconcilePolicySettings()
+    for _ in 0 ..< 3:
+      discard model.addWindow(output, focusableCapabilities(), SizeConstraints())
+    for id in [output, other]:
+      model.applyAction(id, PolicyAction.selectTileLayout)
+      model.applyAction(id, PolicyAction.increaseMasterRatio)
+    let kept = model.projectLayout([output])[0]
+    model.settings.masterCount = 2
+    model.settings.masterRatio = scaleFromRatio(60, 100)
+    model.reconcilePolicySettings()
+    check model.projectLayout([output])[0] == kept
+    # The other output shares the tag but holds no window, so its view is empty.
+    for _ in 0 ..< 3:
+      discard model.addWindow(other, focusableCapabilities(), SizeConstraints())
+    let started = model.projectLayout([other])[0]
+    check started.placements[0].geometry ==
+      Rect(x: 1000, width: 1000'i32.scaledExtent(scaleFromRatio(60, 100)), height: 400)
+    let created = model.addDynamicWorkspace(output)
+    check model.views[created].masterCount == 2
+    model.validate()
+
+  test "a view's master area survives a checkpoint and an older one spreads the global":
+    let output = SnapshotOutput(output: 10, generation: 1, width: 1000, height: 800)
+    var adapter = initPolicyAdapter()
+    adapter.reconcile(snapshot(1, @[output], @[surface(1, 10)]))
+    var payload = parseJson(adapter.checkpointPayload().dumpCheckpointJson())
+    let views = payload["views"].len
+    check views > 1
+    payload["views"][1]["masterCount"] = %3
+    payload["views"][1]["masterRatio"] = toJson(scaleFromRatio(70, 100))
+    let restored =
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-21\n" & $payload).model()
+    let ids = restored.outputs[restored.outputIds()[0]].views
+    check restored.views[ids[0]].masterCount == 1
+    check restored.views[ids[1]].masterCount == 3
+    check restored.views[ids[1]].masterRatio == scaleFromRatio(70, 100)
+
+    payload["schema"] = %20
+    payload["settings"]["masterCount"] = %2
+    payload["settings"]["masterRatio"] = toJson(scaleFromRatio(65, 100))
+    for view in payload["views"]:
+      view.delete("masterCount")
+      view.delete("masterRatio")
+    let migrated =
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-20\n" & $payload).model()
+    for id in ids:
+      check migrated.views[id].masterCount == 2
+      check migrated.views[id].masterRatio == scaleFromRatio(65, 100)
 
   test "resize keys move the master split and the focused window's share":
     # tile, right-tile and center-tile divide a stack's height by weight, and
@@ -1486,7 +1572,7 @@ suite "Hagia private policy model":
       checkpoint($layout)
       var model = initPolicyModel()
       let output = model.addOutput(Rect(width: 1000, height: 800))
-      model.settings.masterCount = 2
+      model.views[model.outputs[output].activeView].masterCount = 2
       for _ in 0 ..< 4:
         let window = model.addWindow(output, focusableCapabilities(), SizeConstraints())
         model.setFocus(output, window)
@@ -2152,11 +2238,11 @@ suite "Sophia snapshot adapter":
       ]:
         view.delete(field)
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-11\n" & $payload)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
     var corrupt = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     corrupt["views"][0]["openingOffset"] = %int64(low(int32))
     expect PolicyStateError:
-      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-20\n" & $corrupt)
+      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-21\n" & $corrupt)
 
   test "a private checkpoint remains a candidate until complete reconciliation":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)
@@ -2278,9 +2364,9 @@ suite "Sophia snapshot adapter":
     # restore path accepts, otherwise the dump describes something the running
     # session would never load.
     let printed = loaded.get().checkpointPayload().dumpCheckpointJson()
-    check parseJson(printed)["schema"].getInt() == 20
+    check parseJson(printed)["schema"].getInt() == 21
     let reparsed =
-      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-20\n" & $parseJson(printed))
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-21\n" & $parseJson(printed))
     check reparsed.logicalWindow(1, 1) == logicalWindow
 
     writeFile(path, "not a checkpoint")
@@ -2711,7 +2797,7 @@ suite "tab checkpoint compatibility":
       viewNode.delete("viewportOffsetY")
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-4\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
 
   test "version 8 migrates forward, a maximized column becoming a flagged one":
     ## Version 8 stored "maximized" as a width, so the width the column had
@@ -2733,7 +2819,7 @@ suite "tab checkpoint compatibility":
 
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-8\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
     let migrated = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     for columnNode in migrated["columns"]:
       check columnNode["fullWidth"].getBool()
@@ -2762,7 +2848,7 @@ suite "tab checkpoint compatibility":
 
       let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-7\n" & $payload)
       check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-20\n")
+      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
 
   test "version 5 migrates forward, its trees gaining an empty preselect":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)

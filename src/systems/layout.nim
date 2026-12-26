@@ -6,6 +6,7 @@ import ../state/[model, queries, values]
 import ../entities/settings_ops
 import ../entities/window_ops
 import ../entities/tab_tree_ops
+import ../entities/view_ops
 
 ## Layout cycling and column and window sizing.
 
@@ -65,11 +66,12 @@ proc tiledResizePlan(
   let focused = model.windows[output.focusedWindow]
   if focused.fullscreen or focused.maximized:
     return
-  let layout = model.views[output.activeView].layout.resolvedLayout(tiled.len)
+  let view = model.views[output.activeView]
+  let layout = view.layout.resolvedLayout(tiled.len)
   if layout notin
       {LayoutMode.tile, LayoutMode.rightTile, LayoutMode.centerTile, LayoutMode.deck}:
     return
-  let masterCount = max(1, min(model.settings.masterCount, tiled.len))
+  let masterCount = max(1, min(view.masterCount, tiled.len))
   result.hasStack = tiled.len > masterCount
   if layout == LayoutMode.deck:
     # A deck leads with the focused window, so it is always a master, and the
@@ -122,18 +124,17 @@ proc growTileShare(
       ),
     )
 
-proc adjustMasterRatio*(model: var PolicyModel, delta: int) =
-  ## How much width the master area takes. The step is the same fifth-of-a-
-  ## twentieth used for column and window scaling, so every size key in Hagia
+proc adjustMasterRatio*(model: var PolicyModel, outputId: OutputId, delta: int) =
+  ## How much width the master area takes on the view the output shows. The step
+  ## is the one used for column and window scaling, so every size key in Hagia
   ## moves by the same amount.
-  let adjusted = adjustedScale(model.settings.masterRatio, delta, scaleOne)
-  model.settings.masterRatio =
-    if uint32(adjusted) < uint32(minMasterRatio):
-      minMasterRatio
-    elif uint32(adjusted) > uint32(maxMasterRatio):
-      maxMasterRatio
-    else:
-      adjusted
+  if outputId notin model.outputs:
+    fail("master area output does not exist")
+  let viewId = model.outputs[outputId].activeView
+  let view = model.views[viewId]
+  model.setViewMaster(
+    viewId, view.masterCount, adjustedScale(view.masterRatio, delta, scaleOne)
+  )
 
 proc adjustFocusedColumn*(model: var PolicyModel, outputId: OutputId, delta: int) =
   if outputId notin model.outputs:
@@ -146,10 +147,11 @@ proc adjustFocusedColumn*(model: var PolicyModel, outputId: OutputId, delta: int
     let plan = model.tiledResizePlan(outputId)
     if plan.hasStack:
       model.adjustMasterRatio(
+        outputId,
         if plan.inMaster:
           delta
         else:
-          -delta
+          -delta,
       )
     return
   let column = model.windows[window].column
@@ -195,11 +197,14 @@ proc adjustFocusedWindow*(model: var PolicyModel, outputId: OutputId, delta: int
     window, adjustedScale(model.windows[window].heightScale, delta, scaleOne)
   )
 
-proc adjustMasterCount*(model: var PolicyModel, delta: int) =
-  ## How many windows share the master area. Bounded, and clamped rather than
-  ## wrapped: asking for fewer than one master is asking for no layout.
-  model.settings.masterCount =
-    max(1, min(maxMasterCount, model.settings.masterCount + delta))
+proc adjustMasterCount*(model: var PolicyModel, outputId: OutputId, delta: int) =
+  ## How many windows share the master area on the view the output shows.
+  ## Clamped rather than wrapped: fewer than one master is no layout.
+  if outputId notin model.outputs:
+    fail("master area output does not exist")
+  let viewId = model.outputs[outputId].activeView
+  let view = model.views[viewId]
+  model.setViewMaster(viewId, view.masterCount + delta, view.masterRatio)
 
 proc adjustGaps*(model: var PolicyModel, delta: int) =
   ## Change ordinary spacing by the configured step, preserving struts. Adjusting gaps

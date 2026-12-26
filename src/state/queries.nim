@@ -94,6 +94,20 @@ proc workspaceOccupied*(model: PolicyModel, tagId: TagId): bool =
     if tagId in restore.tags:
       return true
 
+proc viewOccupied*(model: PolicyModel, outputId: OutputId, viewId: ViewId): bool =
+  ## Whether the output holds a window that belongs to the view, a window put
+  ## away in a scratchpad included. Outputs can share a tag, so the tag alone
+  ## does not answer this.
+  let tags = model.viewTagIds(viewId)
+  for windowId in model.windowOrder:
+    if model.windows[windowId].homeOutput != outputId:
+      continue
+    if model.windowTagIds(windowId).intersects(tags) or (
+      windowId in model.scratchpadRestore and
+      model.scratchpadRestore[windowId].tags.intersects(tags)
+    ):
+      return true
+
 proc nextDynamicWorkspaceSlot*(model: PolicyModel): uint32 =
   let first = uint32(model.settings.viewCount + 1)
   if first > maxWorkspaceTagSlot:

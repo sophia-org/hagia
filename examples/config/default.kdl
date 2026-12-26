@@ -33,7 +33,8 @@ policy {
   // default-row-height { proportion 0.4; }
   // preset-row-heights { proportion 0.25; proportion 0.4; proportion 0.6; }
   // Tile master area: how many windows share it, and what percentage of the
-  // width it takes. Both are adjustable at runtime from the keys below.
+  // width it takes. A workspace starts with these; the keys below change only
+  // the workspace on show.
   master-count 1
   master-ratio 50
   // How far one press of increase-gaps or decrease-gaps changes gaps.

@@ -8,16 +8,34 @@ import ./tag_ops
 
 ## View lifecycle over an output's ordered view list.
 
+proc createView*(
+    model: var PolicyModel, outputId: OutputId, tags: openArray[TagId]
+): ViewId =
+  ## A view with the profile's starting values, not yet on any output's list.
+  result = model.allocateViewId()
+  model.views[result] = ViewData(
+    id: result,
+    preferredOutput: outputId,
+    layout: model.settings.layoutCycle[0],
+    masterCount: model.settings.masterCount,
+    masterRatio: model.settings.masterRatio,
+  )
+  model.viewTags[result] = @tags
+
+proc setViewMaster*(model: var PolicyModel, viewId: ViewId, count: int, ratio: Scale) =
+  ## Set a view's master area, held inside its bounds.
+  if viewId notin model.views:
+    fail("master area view does not exist")
+  model.views[viewId].masterCount = clamp(count, 1, maxMasterCount)
+  model.views[viewId].masterRatio =
+    Scale(clamp(uint32(ratio), uint32(minMasterRatio), uint32(maxMasterRatio)))
+
 proc addView*(model: var PolicyModel, outputId: OutputId, tags: TagMask): ViewId =
   if tags == emptyTagMask:
     fail("a view must select at least one tag")
   if outputId notin model.outputs:
     fail("view output does not exist")
-  result = model.allocateViewId()
-  model.views[result] = ViewData(
-    id: result, preferredOutput: outputId, layout: model.settings.layoutCycle[0]
-  )
-  model.viewTags[result] = model.tagIdsForMask(tags)
+  result = model.createView(outputId, model.tagIdsForMask(tags))
   model.outputs[outputId].views.add(result)
 
 proc addView*(
@@ -30,11 +48,7 @@ proc addView*(
   for tagId in tags:
     if tagId notin model.tags or model.tags[tagId].kind == TagKind.scratchpad:
       fail("view membership names an unknown tag")
-  result = model.allocateViewId()
-  model.views[result] = ViewData(
-    id: result, preferredOutput: outputId, layout: model.settings.layoutCycle[0]
-  )
-  model.viewTags[result] = @tags
+  result = model.createView(outputId, tags)
   model.outputs[outputId].views.add(result)
 
 proc removeView*(model: var PolicyModel, viewId: ViewId) =

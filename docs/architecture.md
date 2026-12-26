@@ -147,6 +147,13 @@ keys, and only a scroller changes column widths and scroller heights. Each windo
 keeps its share as a relative tile weight. Checkpoint version 20 stores it; older
 checkpoints restore equal shares.
 
+Each view keeps its own master count and master ratio. The master keys and the
+width key change only the view the output shows. The profile's `master-count` and
+`master-ratio` are what a new view starts with, and applying a profile, at
+startup or on reload, gives them again to every view that holds no window. A view
+with windows keeps what it has. Checkpoint version 21 stores both; older
+checkpoints give every view the one global pair they had.
+
 Columns are stable logical entities. Each view retains its native layout
 selection independently of dense storage order. Widths use bounded Q16.16
 scales and 64-bit intermediate arithmetic. All layout families emit final

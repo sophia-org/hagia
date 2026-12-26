@@ -179,8 +179,13 @@ tile, right-tile and center-tile layouts beside it, and
 `tests/tcore_window_movement.nim` at `b71dc57869e15d9a4a4f394b7df0914d2d87af28`,
 with the restore test of `3873446ed01ecfa55b6fae668ea8d3af122dfd40`. Hagia
 reimplements the group shares with Q16.16 weights and integer geometry. It keeps
-its own step of one twentieth and its one master ratio for all views, where Triad
-keeps a ratio for each tag. Pointer resize of tiled windows is not ported.
+its own step of one twentieth. Pointer resize of tiled windows is not ported.
+
+The master count and ratio for each view follow Triad's per-tag values in
+`src/entities/tag_ops.nim`, `src/systems/placement.nim` and
+`src/config/apply.nim` at `f1a584a53495d20ba9baa792ceaff5756dc2fd10`, including
+the rule that a profile resets empty workspaces only. Hagia applies that rule to
+dynamic workspaces too, and keeps its own bounds.
 
 Overview policy reviews Triad's `docs/triad-overview-navigation.md` and
 `src/systems/overview_geometry.nim` at

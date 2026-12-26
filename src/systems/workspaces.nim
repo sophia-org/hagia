@@ -142,6 +142,13 @@ proc reconcilePolicySettings*(model: var PolicyModel) =
       model.views[viewId].layout = model.settings.layoutCycle[0]
   let outputs = model.outputOrder
   for outputId in outputs:
+    # An empty view takes the profile's master area. One with windows keeps the
+    # area the operator gave it.
+    for viewId in model.outputs[outputId].views:
+      if not model.viewOccupied(outputId, viewId):
+        model.setViewMaster(
+          viewId, model.settings.masterCount, model.settings.masterRatio
+        )
     if model.settings.workspaceAssignments.len > 0:
       if model.outputs[outputId].policyKey == 0:
         continue # The next authenticated snapshot supplies the stable key.

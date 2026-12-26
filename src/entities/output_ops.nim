@@ -119,11 +119,7 @@ proc restoreOutput*(model: var PolicyModel, id: OutputId, bounds: Rect) =
       model.outputs[outputId].activeView = model.outputs[outputId].views[0]
       model.outputs[outputId].focusedWindow = nullWindowId
   if views.len == 0:
-    let viewId = model.allocateViewId()
-    model.views[viewId] =
-      ViewData(id: viewId, preferredOutput: id, layout: model.settings.layoutCycle[0])
-    model.viewTags[viewId] = @[model.profileTag(1)]
-    views.add(viewId)
+    views.add(model.createView(id, [model.profileTag(1)]))
   let activeView =
     if saved.activeView in views:
       saved.activeView

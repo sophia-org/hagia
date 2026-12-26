@@ -195,6 +195,11 @@ proc validate*(model: PolicyModel) =
   for id in model.views.ids:
     if uint32(id) == 0 or uint32(id) > model.counters.views:
       fail("policy view counter is invalid")
+    let view = model.views[id]
+    if view.masterCount < 1 or view.masterCount > maxMasterCount or
+        uint32(view.masterRatio) < uint32(minMasterRatio) or
+        uint32(view.masterRatio) > uint32(maxMasterRatio):
+      fail("policy view master area is outside its bounds")
   for id in model.tags.ids:
     if uint32(id) == 0 or uint32(id) > model.counters.tags:
       fail("policy tag counter is invalid")

@@ -125,6 +125,10 @@ type
     id*: ViewId
     preferredOutput*: OutputId
     layout*: LayoutMode
+    ## This view's master area. The profile's values are where a view starts;
+    ## the master keys and the width key change only the view on show.
+    masterCount*: int
+    masterRatio*: Scale
     # Where the scroller camera sits on this view, in virtual strip
     # coordinates. It lives here rather than in settings because it is
     # position, not preference: one per workspace keeps a view
@@ -222,6 +226,7 @@ type
     ## Allow column navigation to hand focus to the adjacent output at an edge.
     arrowCrossesOutputs*: bool
     layoutCycle*: seq[LayoutMode]
+    ## What a new or empty view starts with. The live values are the view's.
     masterCount*: int
     masterRatio*: Scale
     gapStep*: int32
