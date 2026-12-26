@@ -15,12 +15,15 @@ behaviour dates from 2026-10-18 to 2026-12-20. On 2026-12-26 Triad
 `origin/master` `f1a584a` was read against Hagia `377ef41`.
 
 The comparison found five capabilities Hagia lacks and two small faults.
+A second reading the same day, of each Triad diff and of the twelve pull
+requests and five issues behind them, corrected h021 and h022 and added
+h027 and h028. Both studies are kept outside the repository.
 All of it is work in Hagia; none needs a change in Sophia. Each task
 below is done when Hagia behaves as Triad does for it, with a test.
 
 Not in scope, because each needs a Sophia change first: naming an output
-by connector or by make and model, key sequences in binds, and workspace
-changes asked for by a shell.
+by connector or by make and model, and workspace changes asked for by a
+shell.
 
 ## h020
 
@@ -48,16 +51,40 @@ Sophia t429 has a three-output guest session that can check this.
 
 Triad resizes tiled windows from the keyboard in master-stack layouts
 and keeps a weight for each window (`b71dc57`, with `3873446` for live
-restore). Hagia has only steps of the one master ratio.
+restore). An outside user asked for it in Triad issue 20.
+
+In Hagia the fault is live. `examples/config/default.kdl` binds
+`resize-width` and `resize-height`, and in tile, right-tile,
+center-tile, deck, grid and monocle the keys change nothing on screen.
+They do change the scroller's stored widths meanwhile
+(`src/systems/layout.nim`), so a later switch to a scroller shows sizes
+the user never saw being set.
 
 ## h022
 
-Triad's fullscreen and maximize follow niri: the window stays
-screen-sized when it loses focus, takes its own column, and leaves that
-state when it floats (`5886fd0`, `12b3d9b`, `6b75bcd`). Hagia still uses
-the rule from the baseline, which applies only while the window is
-focused. Read this beside the open task on a maximized window in a
-hidden view.
+Corrected on 2026-12-26 after the Triad diffs were read. Hagia's
+fullscreen is not bound to focus; only a scroller's edge-maximize is.
+The faults are in stacking, and they are live:
+
+- A focused window can be drawn under an unfocused fullscreen window
+  (Triad `de72f0f`, `d7b345e`). Fullscreen always takes the physical
+  rectangle and the top layer (`src/policy/projection.nim`), and nothing
+  ends it when focus moves. Keys then go to a window the user cannot
+  see. This reaches a tiled window in any layout and an independent
+  floating window; dialogs are safe.
+- In layouts that do not scroll, a maximized window that loses focus
+  covers the focused tile. Same code; Triad has no counterpart.
+- Floating a fullscreen or maximized window leaves it fullscreen
+  (`src/systems/window_state.nim`; Triad `6b75bcd`).
+- A maximized or full-width focused pane hides unfocused floating
+  windows. Triad `e24f8e9` changed this. Hagia documents its rule as
+  intended, so this one is a decision, not a fault.
+
+These four and h023 change the same two procs, so decide the stacking
+rule once. Not determined: whether Sophia's Engine alters the stacking
+order Hagia sends, and whether a shown scratchpad is hidden by a
+fullscreen window. Read this beside the open task on a maximized window
+in a hidden view.
 
 ## h023
 
@@ -88,8 +115,8 @@ or the other.
 | --- | --- | --- |
 | Validation checks keys, modifiers, commands, arguments, modes and duplicate binds, and reports every error with file, line and column | `98b30c8` | Hagia for its policy file. Hagia already validates a candidate and keeps the last good one; it lacks the positions and the full list. Showing the errors on screen is shell or Session work |
 | Multimedia keys can be bound and are bound by default | `a7c99a1`, `53851ec`, `53870a1` | Sophia first: no XF86 key name appears in `docs/configuration.md` or `sophia-config` (searched 2026-12-26, not tested). Then the default profile |
-| Binds fire under every keyboard layout | `c726aed` | Sophia. Whether Sophia has the fault was not checked |
-| Key sequences such as `Super+o,w`, with a panel of the follow-up keys | `4604d5e` | Sophia's shortcut authority, then the profile grammar |
+| Binds fire under every keyboard layout | `c726aed` | Not a fault in Sophia, which binds by evdev keycode. Sophia t431 asks whether position or symbol is intended |
+| Key sequences such as `Super+o,w`, with a panel of the follow-up keys | `4604d5e` | Hagia: see h028. Sophia already accepts `bind "Super+w k"` with a `leader` and `sequence-ms` |
 | The fallback config binds keyboard resize | `f3de399` | Hagia's default profile, with h021 |
 | `bsp-preselect-cancel` is bound in the dwindle layout | `a833e4c` | Hagia's default profile, if the action exists |
 | The hotkey overlay lists every key bound to a command and matches aliases | `0c2a16a`, `afc0071` | Shell work; Hagia supplies the names |
@@ -100,6 +127,30 @@ action. Compare `examples/config/default.kdl` with Triad's default
 config bind by bind, and list each Triad bind as carried over, already
 present, or waiting on a named action or on Sophia. The rows that wait
 on Sophia need tasks in Sophia's queue.
+
+When the default profiles are compared, note that Hagia binds `Super+m`
+to `toggle-maximized`, the same as `Super+f`; Triad binds it to
+`maximize-column`.
+
+## h027
+
+`hagia config check` accepts a bind to a `policy:` action that does not
+exist. It checks only the characters of the target
+(`src/config/profile.nim`, the `policy` arm). Sophia refuses the action
+later; what the session then does was not traced. Triad's `98b30c8`
+fixed the same class of fault. Check the action name against the
+vocabulary, with its arguments.
+
+The Triad config migration also copies triggers it never checks
+(`src/config/migration_binding.nim`). That matters only to someone
+migrating a current Triad config.
+
+## h028
+
+Sophia accepts key sequences, but Hagia's profile check and its Triad
+migration take one chord for each bind (`src/config/profile.nim`).
+Accept what Sophia's grammar accepts: two to four steps separated by
+single spaces, and a `leader`. Nothing is needed from Sophia.
 
 ## Not determined
 
