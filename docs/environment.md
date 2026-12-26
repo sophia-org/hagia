@@ -140,7 +140,7 @@ system without Java can still run `nimble test`.
 
 **The vendored C SDK stops the gate on Darwin, OpenBSD, NetBSD, DragonFly and
 Redox today.** Its own tests run first, and at revision `93361918d` some do not
-compile outside Linux. For FreeBSD, 19 of 20 compile from Linux:
+compile outside Linux. On FreeBSD 19 of 20 compile and pass:
 
 | Needed in the SDK | By |
 | --- | --- |
@@ -185,7 +185,7 @@ What was run where, as of 2026-12-26:
 | Linux | The full gate. The substitutes were run with the first choices hidden. |
 | macOS | By the Mini: the binary builds and 41 selected tests pass at `5729460`. The SDK's own check fails to compile, so the gate cannot pass yet. |
 | PureDarwin | By the Mini: the same 41 tests at the older pin `2ba92d984`. |
-| FreeBSD 15.2, amd64 | Two test binaries cross-built on Linux with Zig 0.16.0, in a VM: `tests/tpolicy_signals.nim` passes 3 of 3, and `hagia` starts and prints its usage. Nothing else, neither the gate nor a session. |
+| FreeBSD 15.2, amd64 | The policy gate, `tools/check_sophia_policy.sh`, passes in a VM at `f10f7a4cd` with Hagia programs cross-built on Linux with Zig 0.16.0 and the SDK's C tests built there: 542 pass, one skip and one SDK test left out, both expected. `nimble verify` has not run there: no Nim build, format check or models. No session either. |
 | NetBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers. |
 | OpenBSD | Nothing run. The same compile fails in one file, which belongs to the dependency `nimcrypto`: `explicit_bzero` is undeclared. |
 | DragonFly | Nothing run. `nim check --os:dragonfly` accepts the source, which checks no header. |
@@ -200,6 +200,14 @@ places still name a system:
   too, untested. `declared(pipe2)` cannot replace the name: that module declares
   the call for every target, macOS included.
 - The table of expected skips and SDK tests above, on purpose.
+
+Log times are wrong on the BSDs. The `chronicles` library asks for clock 5, which
+is the coarse wall clock on Linux only. On FreeBSD and OpenBSD clock 5 is the
+uptime, so a line there is dated a little after the start of 1970. NetBSD has no
+clock 5, and the library does not check for the error, so the time printed is
+undefined. Version 0.12.2 and its current source both do this. Only the log
+lines are affected: the evidence file takes its time from Nim's own wall clock,
+and deadlines use the monotonic clock.
 
 For Redox, from source only. Hagia needs `poll`, Unix stream sockets, `fcntl`,
 `sigaction` with a self-pipe, `fsync` on files and directories, `lstat` and a
