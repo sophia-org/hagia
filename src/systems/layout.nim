@@ -221,6 +221,9 @@ proc toggleColumnMaximized*(model: var PolicyModel, outputId: OutputId) =
   let output = model.output(outputId)
   if output.isNone:
     fail("column maximize output does not exist")
+  if not model.outputScrolls(outputId):
+    # Only a scroller shows a column's width, so no other layout may change it.
+    return
   let window = model.window(output.get().focusedWindow)
   if window.isNone:
     return
@@ -241,6 +244,9 @@ proc cycleColumnWidthPreset*(model: var PolicyModel, outputId: OutputId, delta: 
   ## means no key to press.
   if outputId notin model.outputs:
     fail("column preset output does not exist")
+  if not model.outputScrolls(outputId):
+    # Only a scroller shows a column's width, so no other layout may change it.
+    return
   if model.alongAxisPresets(outputId).len == 0:
     return
   let windowId = model.outputs[outputId].focusedWindow
@@ -291,6 +297,9 @@ proc expandFocusedColumn*(model: var PolicyModel, outputId: OutputId) =
   ## back.
   if outputId notin model.outputs:
     fail("column expand output does not exist")
+  if not model.outputScrolls(outputId):
+    # Only a scroller shows a column's width, so no other layout may change it.
+    return
   let windowId = model.outputs[outputId].focusedWindow
   if windowId == nullWindowId:
     return
