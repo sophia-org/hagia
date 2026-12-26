@@ -1,5 +1,6 @@
 import std/[oserrors, posix]
-import posix/linux
+when not defined(macosx):
+  import posix/linux
 
 ## Process signals a developer or supervisor can send a running Hagia.
 ##
@@ -66,10 +67,26 @@ proc installStopSignals*() =
     return
   # The handler writes without blocking, and the pipe never reaches a child.
   var wake: array[2, cint]
-  if pipe2(wake, O_NONBLOCK or O_CLOEXEC) != 0:
-    raiseOSError(osLastError(), "stop wake pipe")
+  when defined(macosx):
+    # Startup is single-threaded. Do not fork or exec until both descriptors
+    # have their flags, since Darwin has no atomic pipe2 here.
+    if posix.pipe(wake) != 0:
+      raiseOSError(osLastError(), "stop wake pipe")
+    for fd in wake:
+      let
+        descriptor = fcntl(fd, F_GETFD)
+        status = fcntl(fd, F_GETFL)
+      if descriptor < 0 or status < 0 or fcntl(fd, F_SETFD, descriptor or FD_CLOEXEC) < 0 or
+          fcntl(fd, F_SETFL, status or O_NONBLOCK) < 0:
+        let error = osLastError()
+        discard posix.close(wake[0])
+        discard posix.close(wake[1])
+        raiseOSError(error, "stop wake pipe flags")
+  else:
+    if pipe2(wake, O_NONBLOCK or O_CLOEXEC) != 0:
+      raiseOSError(osLastError(), "stop wake pipe")
   stopWake = wake
-  const numbers = [SIGTERM, SIGINT]
+  let numbers = [SIGTERM, SIGINT]
   var action: Sigaction
   var previous: array[numbers.len, Sigaction]
   action.sa_handler = onStop
