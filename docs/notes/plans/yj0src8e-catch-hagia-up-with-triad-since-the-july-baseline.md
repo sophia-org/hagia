@@ -169,6 +169,35 @@ the default for a new view. `master-ratio`, `master-count` and the
 width key then act on the active view. This needs another checkpoint
 version; an older checkpoint gives every view the global values it had.
 
+## h030
+
+`maximize-column`, `cycle-column-width` (both directions) and
+`expand-column` still change a column's stored width in a layout that
+does not scroll. Only a scroller shows that width, so the user sees
+nothing until the layout goes back and the column has another size. h021
+fixed the same fault for the resize keys.
+
+A test on branch `test/hidden-scroller-column-keys` shows it for each of
+the four actions in each of the 13 layouts that do not scroll. It fails
+on purpose until this is fixed. The likely fix is the check h021 added,
+`outputScrolls`; what the keys should do instead, if anything, is not
+decided.
+
+## Landed on 2026-12-26
+
+| Task | Commit |
+| --- | --- |
+| h021 | `ef4bad783` |
+| h025 | `298d00ee9` |
+| h027 | `572946043` |
+| h029 | `7c026223c` |
+
+Each passed `nimble verify` on Linux. None was tried in a live session.
+
+h027 does not cover the installed desktop. Sophia reads the shortcuts
+itself and hands Hagia the policy section only, so a bind to an action
+that does not exist is still first found by Sophia.
+
 ## Not determined
 
 - Whether Sophia promises one layout space for every output's position.
