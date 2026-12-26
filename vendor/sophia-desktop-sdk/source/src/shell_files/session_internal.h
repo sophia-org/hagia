@@ -2,8 +2,16 @@
 #define SOPHIA_SF_SESSION_INTERNAL_H
 #include "../sophia_shell_files_client.h"
 #include "internal.h"
+#include "../sophia_shell_frames.h"
+int sf_session_frame(const struct sophia_sf_client *);
+int sf_session_lean(const struct sophia_sf_client *);
+int sf_frame_welcome(const struct sophia_sf_negotiate *, const struct sophia_sf_negotiated *);
 int sf_api_epoch(const uint8_t *, size_t, uint64_t *);
 int sf_api_profile(const uint8_t *, size_t, enum sophia_sf_profile);
+/* A bar granted FocusedLabels at revision 10; no other session has them. */
+int sf_session_focused_labels(const struct sophia_sf_client *);
+/* A bar granted the workspace wheel at revision 10; no other session has it. */
+int sf_session_workspace_wheel(const struct sophia_sf_client *);
 int sf_descriptor_offer(const struct sophia_sf_negotiate *);
 int sf_descriptor_welcome(const struct sophia_sf_client *, const struct sophia_sf_negotiated *);
 int sf_descriptor_object_allowed(const struct sophia_sf_client *, uint16_t);
@@ -12,12 +20,38 @@ int sf_session_candidate_allowed(const struct sophia_sf_client *, uint16_t);
 int sf_session_event_allowed(const struct sophia_sf_client *, const struct sophia_sf_record *);
 int sf_session_queue(struct sophia_sf_client *, const struct sophia_sf_record *);
 int sf_session_drive(struct sophia_sf_client *);
+int sf_session_attached_wire(const struct sophia_9p_client *, uint32_t root, uint16_t fids);
 int sf_session_event_parse(struct sophia_sf_client *);
 int sf_session_object_reply(struct sophia_sf_client *, const struct sophia_9p_reply *);
-int sf_session_upload_reply(struct sophia_sf_client *, const struct sophia_9p_reply *);
-int sf_session_upload_drive(struct sophia_sf_client *);
-int sf_session_upload_event(struct sophia_sf_client *, const struct sophia_sf_record *);
 int sf_session_object_drive(struct sophia_sf_client *);
+/* Shell r9 with the image adapter attached and sealed images granted. */
+int sf_session_image_r9(const struct sophia_sf_client *);
+int sf_session_image_kind(uint16_t kind);
+/* An encoded ImageBegin candidate for this epoch, whole and canonical. */
+int sf_session_image_begin_valid(const struct sophia_sf_client *, const uint8_t *, size_t);
+/* Decodes one journal record with the negotiated codec and checks epoch,
+ * event kind and profile; image events fill only the header. 0 or -1. */
+int sf_session_event_decode(const struct sophia_sf_client *, const uint8_t *, size_t,
+                            struct sophia_sf_record *);
+/* One whole small file from the root: walk, open, read to EOF, clunk.
+ * BUSY while another read is active. The result is 0 with *bytes, or
+ * AGAIN/INVALID with the Rlerror in *error (0 when the file overflowed or
+ * the reply was malformed). */
+int sf_session_file_read(struct sophia_sf_client *, const char *name, void *buf, size_t cap);
+int sf_session_file_result(struct sophia_sf_client *, size_t *bytes, uint32_t *error);
+int sf_session_file_drive(struct sophia_sf_client *);
+int sf_session_status_finish(struct sophia_sf_client *);
+int sf_session_file_reply(struct sophia_sf_client *, const struct sophia_9p_reply *);
+/* Shell r10 with the image adapter attached and owned rings granted. */
+int sf_session_image_r10(const struct sophia_sf_client *);
+/* One whole record written to owned-ring-v1 at offset 0, copied here. BUSY
+ * while a write is active. The result is 0 when Rwrite took every byte,
+ * AGAIN for EAGAIN, or INVALID with the errno in *error (0 for a malformed
+ * reply). A failed walk or open is INVALID with its errno too. */
+int sf_session_control_write(struct sophia_sf_client *, const void *, size_t);
+int sf_session_control_result(struct sophia_sf_client *, uint32_t *error);
+int sf_session_control_drive(struct sophia_sf_client *);
+int sf_session_control_reply(struct sophia_sf_client *, const struct sophia_9p_reply *);
 static inline int sf_same(struct sophia_sf_operation *op, struct sophia_9p_handle h)
 {
     return op->active && op->handle.slot == h.slot && op->handle.serial == h.serial;

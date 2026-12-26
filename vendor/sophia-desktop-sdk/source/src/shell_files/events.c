@@ -12,11 +12,8 @@ int sf_session_event_parse(struct sophia_sf_client *c)
         return SOPHIA_9P_INVALID;
     if (n > c->event_used)
         return 0;
-    if (sophia_sf_decode(c->event_bytes, n, r) || r->header.epoch != c->epoch ||
-        r->header.kind < 16 || r->header.kind >= 256 || r->header.sequence <= c->sequence)
-        return SOPHIA_9P_INVALID;
     /* An inert bit 0 on a content role never grants descriptor disclosure. */
-    if (!sf_session_event_allowed(c, r))
+    if (sf_session_event_decode(c, c->event_bytes, n, r) || r->header.sequence <= c->sequence)
         return SOPHIA_9P_INVALID;
     switch (r->header.kind) {
     case SOPHIA_SF_NEGOTIATED: {
@@ -25,12 +22,37 @@ int sf_session_event_parse(struct sophia_sf_client *c)
             v->selected_revision > c->offer.maximum_revision ||
             (v->capabilities & c->offer.required_capabilities) != c->offer.required_capabilities)
             return SOPHIA_9P_INVALID;
+        if (!sf_frame_welcome(&c->offer, v)) return SOPHIA_9P_INVALID;
+        /* Sealed exists only at r9; owned rings serve r10 and explicit SFT. DMA-BUF
+         * is r9 legacy or the r10 opt-in beside the ring. The revision is
+         * never inferred. */
+        if (c->image_mode &&
+            (((v->capabilities & SOPHIA_SF_CAP_SEALED_IMAGE) &&
+              v->selected_revision != SOPHIA_SF_REVISION_IMAGE_CHANNEL) ||
+             ((v->capabilities & SOPHIA_SF_CAP_DMABUF_IMAGE) &&
+              v->selected_revision != SOPHIA_SF_REVISION_IMAGE_CHANNEL &&
+              !(v->selected_revision == SOPHIA_SF_REVISION_OWNED_RING &&
+                (v->capabilities & SOPHIA_SF_CAP_OWNED_RING))) ||
+             ((v->capabilities & SOPHIA_SF_CAP_OWNED_RING) &&
+              v->selected_revision != SOPHIA_SF_REVISION_OWNED_RING &&
+              v->selected_revision != SOPHIA_SFT_REVISION)))
+            return SOPHIA_9P_INVALID;
         if (v->connection_epoch != c->epoch ||
             (c->profile == SOPHIA_SF_DESCRIPTOR && !sf_descriptor_welcome(c, v)))
             return SOPHIA_9P_INVALID;
-        if ((c->profile == SOPHIA_SF_LAUNCHER || c->profile == SOPHIA_SF_DOCK) &&
-            (v->selected_revision != (c->profile == SOPHIA_SF_LAUNCHER ? 7 : 8) ||
-             v->capabilities != c->offer.required_capabilities))
+        if (c->profile == SOPHIA_SF_LAUNCHER || c->profile == SOPHIA_SF_DOCK) {
+            unsigned revision = c->offer.required_capabilities & SOPHIA_SFT_CAPABILITY ? 13
+                                : c->offer.required_capabilities & SOPHIA_SF_CAP_SEALED_IMAGE ? 9
+                                : c->offer.required_capabilities & SOPHIA_SF_CAP_OWNED_RING ? 10
+                                : c->profile == SOPHIA_SF_LAUNCHER                        ? 7
+                                                                                          : 8;
+            if (v->selected_revision != revision ||
+                v->capabilities != c->offer.required_capabilities)
+                return SOPHIA_9P_INVALID;
+        }
+        if (c->profile == SOPHIA_SF_EDGE &&
+            (v->selected_revision != SOPHIA_SF_REVISION_OWNED_RING ||
+             v->capabilities != SOPHIA_SF_EDGE_CAPABILITIES || !v->limits_published))
             return SOPHIA_9P_INVALID;
         c->welcome = *v;
         c->negotiated = 1;
@@ -45,8 +67,10 @@ int sf_session_event_parse(struct sophia_sf_client *c)
         c->refused = 1;
         break;
     case SOPHIA_SF_SUBMITTED:
-        /* Custody cannot follow a definitive refusal of the same submission. */
+        /* Custody cannot follow a definitive refusal of the same submission,
+         * and a lean complete commit never has a Submitted. */
         if (!c->submit_stage || c->submitted || c->submit_error ||
+            (c->combined_submit && sf_session_lean(c)) ||
             r->value.submitted.submission_id != c->next_submission - 1 ||
             r->value.submitted.candidate_kind != sf_get(c->tx_storage + 6, 2))
             return SOPHIA_9P_INVALID;
@@ -54,11 +78,6 @@ int sf_session_event_parse(struct sophia_sf_client *c)
         c->submitted_sequence = r->header.sequence;
         if (c->submit_replied)
             c->submit_stage = 4;
-        break;
-    case SOPHIA_SF_RESOURCE_STATUS:
-        status = sf_session_upload_event(c, r);
-        if (status)
-            return status;
         break;
     default:
         break;
@@ -105,7 +124,7 @@ int sophia_sf_client_ack(struct sophia_sf_client *c)
         return SOPHIA_9P_ARGUMENT;
     if (c->terminal)
         return c->terminal;
-    if (c->ack_op.active)
+    if (c->ack_op.active || c->fold_sequence)
         return SOPHIA_9P_BUSY;
     if (c->consumed_sequence == c->acked_sequence)
         return 0;

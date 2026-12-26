@@ -2,14 +2,14 @@
 #define SOPHIA_SHELL_SESSION_H
 #include "sophia_shell_files_client.h"
 
-/* Native shell session over one admitted fd. It owns every submission and
- * upload of its file client; nothing is replayed and there is no reconnect.
+/* Native shell session over one admitted fd. It owns every submission custody of its file client; nothing is replayed and there is no reconnect.
  * Local admission is not custody: custody is the server's Submitted event for
  * that submission, observed by this session. Tickets are local and monotonic.
  * The library reads no clock: callers pass CLOCK_MONOTONIC milliseconds. */
 #define SOPHIA_SS_SLOTS 64u
 #define SOPHIA_SS_OUTCOMES 256u
-#define SOPHIA_SS_REQUESTS 8u
+/* Journal, ACK, object, record, paired submit and image discovery requests. */
+#define SOPHIA_SS_REQUESTS 9u
 #define SOPHIA_SS_FIDS 32u
 /* Default inline transaction capacity. Larger descriptor candidates require
  * explicit caller-owned staging through open_fd_staging. */
@@ -51,6 +51,8 @@ struct sophia_ss_config {
     size_t object_capacity;
 };
 struct sophia_ss_reservation {
+    const struct sophia_ss *owner;
+    uint64_t epoch;
     uint64_t serial;
     uint16_t slots;
     size_t bytes;
@@ -76,6 +78,7 @@ struct sophia_ss_hold {
     uint64_t sequence, before, generation, qid;
     uint8_t active;
 };
+struct sophia_ss_image;
 struct sophia_ss {
     struct sophia_9p_client wire;
     struct sophia_sf_client files;
@@ -89,8 +92,11 @@ struct sophia_ss {
     uint8_t flight, waiting, progress, object_requested, refused, reserved;
     struct sophia_ss_entry entries[SOPHIA_SS_SLOTS];
     /* holds: announcements owed a fetch; seen: the last verified fetch. */
-    struct sophia_ss_hold holds[7], seen[7];
+    struct sophia_ss_hold holds[SOPHIA_SF_FOCUSED_LABELS], seen[SOPHIA_SF_FOCUSED_LABELS];
     struct sophia_ss_ticket tickets[SOPHIA_SS_OUTCOMES];
+    /* Optional image adapter (sophia_shell_image.h); NULL keeps every path
+     * byte-identical. Set only by sophia_ss_image_attach. */
+    struct sophia_ss_image *image;
 };
 /* 9P request storage plus the encoded queue; 0 for invalid sizes. */
 size_t sophia_ss_storage_bytes(uint32_t msize, size_t queue_bytes);
@@ -108,6 +114,17 @@ int sophia_ss_open_fd(struct sophia_ss *, int fd, const struct sophia_ss_config 
  * not modify the session or start I/O. */
 int sophia_ss_open_fd_staging(struct sophia_ss *, int fd, const struct sophia_ss_config *,
                               void *storage, size_t bytes, void *transaction, size_t capacity);
+/* Continue on an authenticated root without version/attach. wire must be live,
+ * quiescent and retain only root, with >=8 slots, >=FIDS fids and the
+ * configured msize. At least eight request slots are required.
+ * It and its storage must be disjoint from all session buffers
+ * and remain exclusive/alive until close. The caller owns the wire and fd.
+ * Storage sizing is unchanged; the reserved internal wire area is unused. */
+int sophia_ss_open_attached(struct sophia_ss *, struct sophia_9p_client *, uint32_t root,
+                           const struct sophia_ss_config *, void *storage, size_t bytes);
+int sophia_ss_open_attached_staging(struct sophia_ss *, struct sophia_9p_client *, uint32_t root,
+                                   const struct sophia_ss_config *, void *storage, size_t bytes,
+                                   void *transaction, size_t capacity);
 int sophia_ss_poll_fd(const struct sophia_ss *);
 /* POLLIN while live, plus POLLOUT only while 9P output is queued; 0 when final. */
 short sophia_ss_poll_events(const struct sophia_ss *);
@@ -121,6 +138,8 @@ int sophia_ss_timeout(const struct sophia_ss *, uint64_t now_ms);
  * the pass that saw the refusal: only after event consume or ack progress, or
  * once now_ms reaches its backoff deadline (4 ms doubling to 256 ms). now_ms
  * must not decrease: a smaller value is ARGUMENT and changes nothing.
+ * Upload backpressure uses an independent deadline with the same policy,
+ * after the outstanding tail drains, resuming at the confirmed cursor.
  * Deadlines saturate at UINT64_MAX. Returns 0 while live, else a negative
  * sophia_9p_result; see state. */
 int sophia_ss_dispatch(struct sophia_ss *, short revents, size_t byte_budget, uint64_t now_ms);
@@ -147,7 +166,9 @@ size_t sophia_ss_record_bytes(const struct sophia_sf_record *);
 int sophia_ss_submit(struct sophia_ss *, const struct sophia_sf_record *records, size_t count,
                      uint64_t *first_ticket);
 /* Reserve room before an irreversible local step (for example a UI edit
- * whose acknowledgement must follow). One reservation at a time; BUSY
+ * whose acknowledgement must follow). Tokens belong to this session address
+ * and connection epoch; do not move or reinitialize a session with a live
+ * reservation. One reservation at a time; BUSY
  * changes nothing. Reserved room is unavailable to submit until commit or
  * cancel, and hand-off only frees room. Commit cannot fail for capacity: it
  * admits all records or none, keeping the reservation on INVALID/ARGUMENT
@@ -191,15 +212,11 @@ int sophia_ss_obligations(const struct sophia_ss *, struct sophia_ss_obligations
  * verified is discharged at once, together with any older one it supersedes. */
 int sophia_ss_object(struct sophia_ss *, uint16_t kind, uint64_t generation, uint64_t qid);
 int sophia_ss_object_result(struct sophia_ss *, const struct sophia_sf_record **);
-/* As sophia_sf_client_upload_*, including chunk borrowing. Begin, End and
- * Cancel share the single submission slot and are ticketed like any record;
- * they are accepted only in READY with nothing queued, reserved or in flight. */
-int sophia_ss_upload_begin(struct sophia_ss *, struct sophia_sf_resource_begin, uint64_t *ticket);
-int sophia_ss_upload_chunk(struct sophia_ss *, const void *, size_t);
-int sophia_ss_upload_ready(const struct sophia_ss *);
-int sophia_ss_upload_pending(const struct sophia_ss *);
-int sophia_ss_upload_end(struct sophia_ss *, uint64_t transaction, uint64_t *ticket);
-int sophia_ss_upload_cancel(struct sophia_ss *, uint64_t transaction, uint64_t *ticket);
+/* Optional status on this Ready session, as sophia_sf_client_request_status.
+ * Dispatch normally; take returns AGAIN until complete. A malformed or
+ * mismatched line ends the session. */
+int sophia_ss_request_status(struct sophia_ss *);
+int sophia_ss_take_status(struct sophia_ss *, struct sophia_sf_status *);
 /* Ends the session locally without closing fd: queued records become
  * DROPPED_UNSENT, an issued submit without Submitted UNKNOWN_DISCONNECTED. */
 void sophia_ss_close(struct sophia_ss *);

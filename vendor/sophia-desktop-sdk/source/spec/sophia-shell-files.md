@@ -15,6 +15,29 @@ contract in the [control bus](sophia-9p-control-bus.md).
 
 ## Current owners, versions and grants
 
+The [Sophia Frame Transactions contract](sophia-frame-transactions-wire.md)
+allocates explicit r13/bit 18 records over this same 9P transport, with pixels
+retained on the owned-ring/image path. SFT integration remains default-off and
+unqualified; its new records do not change the existing revisions below.
+
+### Request ordering on a shell connection
+
+The shell export executes synchronous requests in wire order on each
+connection. A client may queue a fresh `Twalk` followed by `Tlopen` for the
+new fid without waiting between them. This is a shell-profile guarantee,
+not an assumption about arbitrary 9P servers. Pending journal reads do not
+block later requests, and clients must match replies by tag rather than
+assume reply order.
+
+A writer must receive both a complete successful walk and a successful open
+before sending payload. A partial walk or either refusal ends that setup;
+an early successful open does not authorize data. Bounded clients may retain
+the sequential walk-then-open path when they lack a second request credit.
+The [queued-write amendment](#queued-shell-writes) permits submit behind
+the final record fragment. For CPU pixels use the
+[revision 10 ring](#revision-10-owned-ring-cpu-images). Its slot and
+resource release events have separate meanings.
+
 ### Protocol and revisions
 
 `protocol/sophia-shell-files-v1.kdl` defines the file records and objects.
@@ -40,6 +63,11 @@ The GPU permission is ADR
 | 10 | indicator activation | r6 | 9 |
 | 11 | native launcher | r7 | 5, 7, 8 |
 | 12 | persistent catalog | r8 | 1, 5, 7, 8 |
+| 13 | sealed CPU source (retired) | r9 | refused on r10 |
+| 14 | DMA-BUF capture | r10 | capture enabled and configured |
+| 15 | owned ring | r10 | 7, authenticated attach and image channel |
+| 21 | workspace wheel | r10 only | 7, 8, 9, 10, bar role and `workspace-wheel #true` on that component |
+| 22 | focused-window label | r10 only | 7, 9, bar role and `focused-label "class"` on that component |
 
 A client's required capabilities are a requirement: an unavailable bit is
 refused, never silently downgraded (`docs/sophia-shell-v1-direction.md`).
@@ -48,23 +76,52 @@ refused, never silently downgraded (`docs/sophia-shell-v1-direction.md`).
 
 | Fact | Current owner |
 | --- | --- |
-| At most three components; roles Bar, ApplicationLauncher, Dock | `crates/sophia-config/src/shell_components.rs` (`MAX_SHELL_COMPONENTS`) |
-| Role to content store profile: Bar = Legacy, Dock = PersistentCatalog, Launcher = NativeLauncher | `crates/sophia-session/src/shell_component_connections.rs:170-172` |
-| Negotiation per profile: Bar up to r6 with bit 0; Launcher exactly r7 with bits 5, 7, 8, 11; Dock exactly r8 with bits 1, 5, 7, 8, 12 | `crates/sophia-runtime/src/shell_transport/negotiation_policy.rs`, `native_launcher.rs`, `catalog_candidates.rs` |
+| At most one each of Bar, ApplicationLauncher, Dock and Edge | `crates/sophia-config/src/shell_components.rs` (`MAX_SHELL_COMPONENTS`) |
+| Bar = Legacy, Dock = PersistentCatalog, Launcher = NativeLauncher, Edge = Edge | `crates/sophia-session/src/shell_component_connections.rs` |
+| Base profile checks before adding the r10 image capabilities. Bar up to r6 with bit 0; Launcher exactly r7 with bits 5, 7, 8, 11; Dock exactly r8 with bits 1, 5, 7, 8, 12 | `crates/sophia-runtime/src/shell_transport/negotiation_policy.rs`, `native_launcher.rs`, `catalog_candidates.rs` |
 | One private 0700 endpoint per component, one active peer, protected launch under Bubblewrap | `crates/sophia-runtime/src/policy_socket.rs`, `crates/sophia-session/src/live_session/metadata_shell/component_session.rs` |
-| Peer admission by supervisor evidence; the evidence "is a declaration the supervisor makes, not a proof" | `policy_socket.rs:270-274` (`authorize_protected_peer`) |
-| One content epoch registry for all components: 64 MiB, three active epochs, sixteen retained | `shell_component_connections.rs:86`; `crates/sophia-runtime/src/shell_content/epoch_registry.rs:59-61, 93-95` |
+| Supervisor evidence filters accept; afid verification joins Factotum identity and current launch custody | `shell_component_processes/authentication.rs`, `live_session/metadata_shell/authentication.rs`, `shell_transport/files.rs` |
+| One registry for all components, 64 MiB, four active epochs, sixteen retained | `crates/sophia-runtime/src/shell_content/epoch_registry.rs` |
 | Descriptor component: one 9P endpoint, mutually exclusive with independent content components | `crates/sophia-session/src/live_session/metadata_shell.rs` |
 | Direct GPU: a separate per-component grant; content and GPU permissions do not imply each other | ADR `mn4mzcnf`, `live_session/metadata_shell/gpu.rs` |
+
+### Edge provider trial (t109)
+
+Session may select one additional persistent provider at startup. Its
+authenticated role is `edge`. It requests exactly r10 and bits 1, 7, 8 and
+15 (`0x8182`). Any other revision range or mask fails negotiation. An older
+host refuses the unknown role. A client must never retry as another role.
+The existing records, image channel, journal, deadlines and release rules
+apply unchanged. This profile has no catalog, descriptors, indicators, GPU
+permission, panel control ring or frame transactions.
+
+The provider requests a persistent allocation (role 1) on the configured
+edge of an advertised output, within its thickness limit and with zero
+margins. Session refuses popouts and overlapping edge grants. The allocation
+consumes work area only with its presentation. Engine draws this layer above
+the bar and dock and below the launcher. Lock coverage takes precedence.
+Only discrete targets in this provider's presented content can receive its
+actions. The grant carries no keyboard focus or trusted prompt authority.
+Revocation cuts off new input and submissions. A replacement needs a fresh
+grant even while the old presentation still holds storage.
 
 ### Content limits
 
 `ContentLimits::prototype` (`vendor/rust-desktop-sdk/source/crates/sophia-shell-protocol/src/shell/content/limits.rs`)
-is the starting grant. `role_limits` (`shell_component_connections.rs:378-394`)
-lowers it per role: with a dock present, staging is 4 MiB, resident 12 MiB for
-the bar and 8 MiB otherwise, and retiring 8 MiB. A launcher without a dock gets
-staging 4 MiB, resident 12 MiB and retiring 8 MiB. The values this contract
-depends on:
+is the starting grant. Session sets the following nominal limits in MiB
+before accounting for retained grants. Clients read the actual `limits`
+of each new grant.
+
+| Profile and inventory | Resource | Staging | Resident | Retiring |
+| --- | ---: | ---: | ---: | ---: |
+| Edge | 1 | 1 | 2 | 2 |
+| Other roles, all four selected | 3 | 3 | 8 | 5 |
+| Other roles, dock selected, fewer than four | 4 | 4 | 8 | 5 |
+| Other roles, no dock | 4 | 4 | 12 | 8 |
+
+With all four selected, the resource stores reserve 53 MiB. Four single-slot
+image rings can use another 10 MiB plus headers within the same 64 MiB.
+Leaving the new role out preserves all previous grants.
 
 | Limit | Prototype |
 | --- | --- |
@@ -79,13 +136,9 @@ depends on:
 | permit timeout / action-ack timeout / peer write | 250 / 1000 / 2000 ms |
 | candidate rate | 120 Hz |
 
-The file wire uses `max_chunk_bytes` directly for upload chunks. The
-`max_frame_payload` and `max_input_queue_bytes` fields remain in the Limits
-layout only for socket compatibility; their existing scalar bounds and
-`+24`/`+48` validation relationships remain mandatory. Production grants keep
-their prototype values, 65,536 and 131,072. Removing those fields requires a
-coordinated contract and SDK change; it does not follow from ignoring them in
-file owners.
+The Limits layout retains `max_chunk_bytes`, `max_frame_payload` and
+`max_input_queue_bytes` and their scalar bounds for compatibility. The
+`+24` and `+48` checks still apply. These fields grant no upload file.
 
 ### Resource custody
 
@@ -96,10 +149,9 @@ owns every transfer: `begin` (200), `chunk` (274), `end` (309), `cancel` (353),
 A renderer holds a lease. `ResourceReleased` is sent once, when no consumer
 remains. Revocation aborts incomplete transfers and keeps referenced storage.
 
-No descriptor crosses the shell wire today. There is no SCM_RIGHTS, memfd,
-DMA-BUF or sync file. Pixels are premultiplied BGRA copied in-band
-(ADR 6ndjwffd §4). Lom and Provlita render on the GPU, read back, and upload
-bytes.
+No descriptor crosses the 9P stream. Revision 10 CPU content uses a
+separate [image channel](sophia-image-channel.md) and a registered
+[pixel ring](sophia-owned-ring.md). The owner copies the offered pixels.
 
 ## Operation matrix
 
@@ -118,9 +170,8 @@ change. "Record" means a complete binary record in the envelope below.
 | 122 LaunchOutcome | S to C | Event | Started means process creation only |
 | 162 ContentOutputFacts | S to C | `outputs` snapshot object plus event | At most 16 outputs |
 | 163 AllocationRequest, 164 AllocationResult; 188 | both | Allocation record; result event | Allocation owner; granted/rejected/released/invalidated |
-| 165 ResourceBegin | C to S | `ResourceBegin` record binding an `upload/N` slot | `ContentResourceStore::begin`; `transfer_admitted` charges staging |
-| 167 ResourceChunk | C to S | Writes by the slot's bound writer fid | `chunk`, fed canonical chunks of exactly `rows_per_chunk` rows (the last may be shorter) |
-| 168 End, 169 Cancel, 170 Retire | C to S | Records; a clunk before End also cancels | `end` then `accepted`; `cancel`; `retire` |
+| 165 ResourceBegin, 167 ResourceChunk, 168 End | C to S | Retired for r10 CPU images | Offer a registered ring slot instead |
+| 169 Cancel, 170 Retire | C to S | Records | Cancel the pending resource or retire the accepted resource |
 | 166 ResourceStatus, 171 ResourceReleased | S to C | Events | Accepted means validated and stored; Released is sent once, when no consumer remains |
 | 172-174 Candidate; 189-190, 198-199 | C to S | One complete candidate record per submit (at most 8192 bytes) | A pacing permit is required; Begin/Chunk/End collapse into one record |
 | 175 CandidateOutcome | S to C | Event | Prepared, presented (exact candidate retired on its output), rejected, superseded |
@@ -154,6 +205,36 @@ Paths, attach names, UIDs, fids and qids grant nothing. Authority comes from
 the endpoint's admitted peer and the role profile Session fixed before the
 peer connected.
 
+### Authenticated shell launches
+
+Normal Session launches of Bar, Dock, ApplicationLauncher and Edge require Factotum.
+Session selects a separate confined namespace with no portal capabilities for
+each component. The authentication claims are `uname="shell"` and respectively
+`aname="bar"`, `"dock"`, `"launcher"` or `"edge"`. Session fixes the role before launch.
+The expected-peer accept filter remains an availability defense. Root admission
+requires the verified afid and current custody under
+[launch authentication](factotum-launch-authentication.md).
+
+The descriptor-shell owner uses the same launch transaction with
+`uname="shell"`, `aname="descriptor"` and a separate confined namespace with no
+portal capabilities. Initial headless startup and native-presentation recovery
+advance on owner turns. Pausing, transport failure and GPU replacement revoke
+local service and retain pending cancellation/reaping; a failed or cancelled
+attempt burns its epoch. Successful negotiation is still required before the
+shell can publish descriptors or use its separately admitted content grant.
+
+Registration precedes protected spawn. Pending startup retains the component
+attempt and content reservation; cancellation closes local service first and
+the owner continues cancelling/reaping before permitting a fresh attempt.
+Loss of launch authority revokes the connection and reports its grant for
+presentation cleanup without waiting for child exit. The spawning thread's
+lease remains held until the supervisor has been reaped. Session retains the
+coordinator through outer shutdown cleanup as well as the ordinary owner loop.
+
+Deployed SDK/client rollout remains separate t317 migration work.
+Supplied-admission conformance fixtures can still use the explicit legacy entry
+point; normal shell launches cannot fall back to it.
+
 ### Root vocabulary
 
 The root is fixed per role profile and listable with `TREADDIR`. A name requires
@@ -171,13 +252,16 @@ component's metadata audience.
 | `limits` | read | content profiles | The granted `ContentLimits` as a binary record, immutable for the grant |
 | `events` | read | all | Ordered records by byte offset, retained until acknowledged |
 | `transaction` | read/write | all | The attach's single candidate buffer; at most one open `transaction` fid per attach, as in the WM contract |
+| `transaction-reuse` | read/write | all, when supported | Optional reusable writer for the same single candidate buffer; shares exclusion with `transaction` |
 | `submit` | write | all | Submits the attach's staged candidate by epoch, submission ID and exact length; it names no fid |
 | `ack` | write | all | Acknowledges events through a sequence number |
+| `status` | read | all | One pinned text line about this attach; see [Status](#status) |
 | `outputs` | read | content profiles | Pinned output facts object |
 | `catalog` | read | launcher, dock; legacy descriptor when r4 and bit 5 are selected | Pinned catalog object, with r8 identities for the dock |
 | `descriptors`, `tabs`, `shortcuts` | read | legacy descriptor | Pinned feed objects |
 | `indicators` | read | bar with bit 9 | Pinned indicator object |
-| `upload/0` .. `upload/N-1` | write | content profiles | Fixed transfer slots; N is `max_open_transfers` (4 in the prototype) |
+| `focused-labels` | read | bar with bit 22 | Pinned [focused-window labels](#focused-window-labels-normative) |
+| `owned-ring-v1` | write | authenticated r10, bit 15, channel ready for source kind 4 | Register the ring or offer a slot |
 
 Snapshot objects follow the WM snapshot rule. An event names each object's
 generation and qid. Opening pins the object current at open time, and a later
@@ -208,7 +292,15 @@ The encoded snapshot cap per component is the sum over its role's disclosed
 feeds of 2 x cap plus one shared 4 MiB build scratch. These are encoded-buffer
 bounds, not RSS; allocator capacity, metadata and queues are accounted
 separately. The per-object caps are: catalog 4 MiB, tabs 1 MiB, shortcuts
-128 KiB, indicators 32 KiB, descriptors 4 KiB, outputs 1 KiB.
+128 KiB, indicators 32 KiB, descriptors 4 KiB, focused labels 4 KiB,
+outputs 1 KiB.
+
+Each shell 9P connection may also retain one reusable read payload buffer with
+capacity at most the negotiated frame limit minus the 11-byte Rread overhead.
+This storage is separate from journal retention and queued output; include it
+in transport memory accounting. It is allocated on demand and released on
+version reset or disconnect. Reuse never borrows bytes from queued replies or
+changes their node/epoch delivery checks.
 
 The r8 catalog maximum is 3,014,740 bytes in old framing, and 3,145,876 bytes
 conservative with headers, which fits the 4 MiB cap. The new codec must
@@ -263,103 +355,124 @@ buffer therefore needs no more than the largest control record, not the WM's
 1 MiB. The shell transaction cap is independently fixed at 64 KiB per attach
 transaction buffer; it is not derived from the socket's frame limit.
 
+### Reusable transaction writer
+
+Accepted by niltempus on October 17, 2026 under
+[the reusable-writer decision](notes/decisions/7mls2e2q-reuse-a-shell-transaction-writer-without-changing-custody.md).
+Implementation and performance qualification are separate from this acceptance.
+
+`transaction-reuse` is an optional transport extension. It uses the existing
+record, `submit` and `ack` formats and grants no new role capability. The API
+line, record version and role revisions are unchanged. Clients finish the
+ordinary negotiation and its covering ACK before probing this node. Only
+`ENOENT` from that lookup selects the legacy `transaction` lifecycle; this is
+equivalent transport semantics, not a capability downgrade. Once the node is
+found, an open, authority or protocol error must not select another path.
+
+Opening claims one unique writer token in the attach's epoch. A live reusable
+writer excludes legacy and reusable opens even while idle. A reusable open
+also returns `EBUSY` while legacy staging or accepted custody exists. Expired
+or released tokens hold no reservation and cannot affect a successor.
+As with `transaction`, open requires read/write access and refuses append and
+truncate. A `submit` write targets the single live assembly on either path.
+
+The writer has five states:
+
+- **Idle:** reads return EOF and size is zero. A valid nonempty write at offset
+  zero begins assembly. Invalid initial writes change nothing. An empty write
+  at offset zero succeeds without beginning assembly or starting a deadline;
+  other initial offsets return `EINVAL`.
+- **Assembling:** the legacy append, identical-range retry, declared-length and
+  assembly-deadline rules apply. Complete record execution still precedes submit;
+  the queued-write amendment permits overlapping their replies.
+- **AwaitAck:** successful submit moves the bytes into immutable accepted
+  custody. They remain readable until the covering ACK. Every write, including
+  an empty write, returns `EBUSY` without changing bytes. Identical submit retry,
+  `EALREADY`, `EAGAIN`, journal capacity and semantic outcomes keep their existing
+  meanings. The covering ACK returns only the matching live writer to Idle.
+- **Refused:** a definitive submit refusal retains the assembly for reads.
+  Writes return `EBUSY`; the assembly deadline continues until clunk or expiry.
+  A decoded, current-epoch submit returns the retained refusal errno.
+- **Fenced:** assembly expiry, revocation, disconnect or epoch replacement
+  permanently invalidates the token. Reads and writes return `ESTALE`. A new
+  attach inherits neither assembly nor accepted state from the old connection.
+
+No rearm request is needed. A client may queue the covering ACK followed by
+the next offset-zero record write on the same connection. The server processes
+them in wire order; an ACK that does not release the live submission leaves
+the following write refused with `EBUSY`. A rejected ACK never authorizes work.
+
+One record buffer moves between these states, bounded by the same `STAGING`
+limits as legacy transactions (`SHELL_FILE_MAX_TRANSACTION_BYTES`, currently
+64 KiB). Capacity is reserved at open under the existing transaction allowance,
+not to an unbounded cache. ACK may recycle that capacity; clunk, expiry and
+teardown release it. Idle time does not expire a writer; the existing assembly
+deadline begins with the first nonempty byte and never renews on retries.
+
+Malformed submit bytes and foreign-epoch submit records leave assembly unchanged
+and submittable; they return `EINVAL` and `ESTALE`, respectively. `EAGAIN`
+preserves assembly for retry. Journal sequence or offset exhaustion returns
+`ENOSPC` without custody and is definitive. A definitive submit refusal retains the
+bytes for diagnosis until clunk or expiry, as the legacy path does. SDKs clunk
+that refused assembly before opening a fresh writer for later work. Clunk
+before submit cancels assembly; after submit it cannot undo custody or release
+accepted replay bytes before the covering ACK or connection teardown. A late
+clunk cannot cancel a successor token. Metadata identifies only the held token:
+a fenced token cannot reveal a successor's size or contents.
+
+Resource settlement and slot release are independent of the transaction
+writer. Both SDKs use the same transaction custody and recovery rules.
+
+### Queued shell writes
+
+Accepted by niltempus on October 17, 2026 under
+[the bounded-pipelining decision](notes/decisions/s5msyyv2-pipeline-shell-writes-with-bounded-recovery-and-unchanged-custody.md).
+SDK implementation and performance qualification remain pending. The prepared
+reusable-writer capture precedes implementation of this amendment.
+
+#### Final record fragment and submit
+
+A client may queue its final transaction-record Twrite and submit Twrite in
+that order on one connection, with distinct tags, without awaiting the final
+record reply. All earlier fragments must have complete successful replies.
+Setup, negotiation, covering ACK and single-live-transaction barriers remain.
+Use fresh legacy staging or a reusable writer rearmed after its covering ACK;
+this rule does not permit uncertain replay.
+
+The export executes these requests in wire order. Custody begins only at the
+existing submit acceptance point. Absent or incomplete assembly cannot gain
+custody. Existing errno precedence remains: accepted/replay checks and inbound
+EAGAIN can precede missing-staging ESTALE or length EINVAL. Clients reconcile
+both replies and any matching Submitted before applying submit retry policy.
+
+After a short or refused final record write, stop issuing that transaction and
+consume its queued submit response. Do not retry an incomplete assembly because
+submit answered EAGAIN. Preserve existing failed-record behavior. An unexpected
+successful submit or matching Submitted is authoritative custody: retain it,
+suppress replay and fail the connection. Submitted may precede Rwrite(submit).
+Unknown custody applies only where neither an event nor an authoritative reply
+established the outcome. After a successful record write, ordinary submit
+EAGAIN/backoff, identical retry and terminal rules continue unchanged.
+
+#### Bounded pixel window
+
+The old byte-write window and its partial-write recovery rules applied
+to retired upload files. They do not authorize pixel writes on revision 10.
+
 ### Resource staging without client-created files
 
-The `sophia-9p` core performs no create, mkdir or remove: Tlcreate, Tmkdir and
-Tunlinkat are refused with `EOPNOTSUPP` (`crates/sophia-9p/src/wire.rs`). The
-client therefore never names a new file. Uploads use the fixed `upload/N`
-slots.
+After authenticated attach and negotiation, wait for ChannelReady with
+source kind 4. Register on `owned-ring-v1`, wait for RingAdmitted and
+send the descriptor on the image channel. Wait for RingReady before
+offering any slot. Fill the slot, publish its generation and offer it.
+Leave the slot untouched until SlotReleased. Match the final ResourceStatus
+by grant and resource identity. A slot can be reused while a renderer
+still holds the accepted resource. Retire that resource separately and
+keep reading events until ResourceReleased.
 
-1. The client submits a `ResourceBegin` record naming the resource ID
-   (`ContentResourceId`: id and generation, scoped to the grant;
-   `crates/sophia-protocol/src/ipc/shell_content.rs:28-33`), the slot index and
-   the description (size, stride, scale), as the current 165 record does. The
-   adapter calls `ContentResourceStore::begin`, which admits the transfer and
-   charges staging exactly as today. The slot is now bound to exactly
-   (content grant, `ContentResourceId`). The `transfer_admitted` status arrives
-   as an event. Begin on a slot that is still bound is refused.
-2. The client opens the slot for writing. Read and read/write opens are refused.
-   The first fid opened for writing on a
-   bound slot becomes its only writer. Any other open for writing answers
-   `EBUSY`. Writes append at the exact next byte offset (see chunking below).
-   Gaps, repeated prefixes, overflow and requests past the declared length
-   refuse before changing bytes.
-3. `ResourceEnd` submitted for that `ContentResourceId` calls `end`. The
-   `accepted` or `rejected` status is an event.
-4. `ResourceCancel`, or a clunk of the current writer fid before End, calls
-   `cancel`. The transfer and idle timeouts (2000 and 500 ms) still expire it
-   through `expire`.
-5. `ResourceRetire` is a record. `ResourceReleased` is an event sent exactly
-   once, when the last lease drops.
-
-A binding ends at End, cancel, expiry or revocation. When it ends, every fid
-opened on the slot under that binding is fenced: further reads and writes
-answer `ESTALE`, and its later clunk only releases the fid. Only the current
-binding's writer fid can cancel by clunking, so an old fid can never cancel a
-successor bound to the same slot. An unbound slot answers `EAGAIN` to open. A
-slot bound in another epoch is stale (`ESTALE`). The slot index is transport
-bookkeeping, not authority.
-
-`getattr` on the live bound slot reports its accepted append cursor as size:
-canonical bytes already passed to the store plus bytes in charged partial
-scratch. It reports the binding's qid, not a successor's. After a flush race,
-the writer can query that same binding and resume at this offset. Flush never
-undoes an executed write; repeating an earlier prefix is still refused.
-If the binding ended, the held fid is stale and cannot discover or append to
-a successor. This metadata read grants no pixel readback.
-
-One slot carries at most `max_resource_bytes` (4 MiB), which exceeds the WM's
-1 MiB transaction bound. Total store staging stays bounded by the role's
-`max_staging_bytes` (4-8 MiB), charged at Begin.
-
-**Chunking.** The store accepts only canonical chunks: each chunk must be
-exactly `rows_per_chunk * row_bytes` bytes, the last one the remainder, at the
-next ordinal and offset (`crates/sophia-runtime/src/shell_content/resources.rs:286-298`).
-`rows_per_chunk` is `max_chunk_bytes / row_bytes`. The earlier expression
-`min(max_frame_payload - 48, max_chunk_bytes) / row_bytes` is equal for every
-valid Limits object because `max_chunk_bytes + 48 <= max_frame_payload`
-remains required. Thus the change preserves every admitted upload layout. A 9P
-write can split anywhere. After validating the binding, offset and entire
-declared request range, the adapter accepts at most the prefix completing the
-current canonical chunk. A positive short `Rwrite` reports that prefix; the
-client advances by the returned count. Incomplete bytes stay in one reusable
-chunk buffer. A completed chunk goes to `chunk` once, and successful admission
-clears the buffer for reuse. The core already supports positive short writes
-(`crates/sophia-9p/src/connection.rs:695-719`).
-
-Malformed canonical bytes, including invalid premultiplied pixels, cause the
-store to abort the transfer. The adapter fences the binding, drops its scratch
-and retains the existing rejection event; that write returns an error.
-Limiting a write to one chunk boundary prevents the error from hiding earlier
-successful chunks from that same write. Earlier successful writes may still
-end in resource rejection: `Rwrite` proves byte custody, while successful End
-proves resource acceptance. Incomplete End keeps the owner's terminal
-`Incomplete` result. Process expiry and terminal outcomes before another
-write. Only a successful canonical chunk refreshes the idle deadline; partial,
-empty and rejected writes do not. The overall deadline never extends.
-A client trickling less than one canonical chunk can therefore expire with
-partial bytes buffered; those writes cannot keep a transfer alive indefinitely.
-
-Scratch is a separate transport charge, not part of the resource store's
-staging allowance. The file export reserves
-`max_open_transfers * max_chunk_bytes` bytes at
-admission: 261,952 bytes for the prototype, under 768 KiB across three active
-component exports. Before accepting Begin custody or calling the store,
-acquire the slot buffer and response capacity; an early capacity refusal
-leaves the store untouched. Once `begin` runs, its existing generation and
-failure semantics apply. The buffer is released at binding termination; a
-retained pool remains charged. Revocation releases transport scratch without
-releasing renderer-held content. This preserves admission of a 4 MiB resource
-when the role's staging grant is exactly 4 MiB.
-
-The resource registry reserves staging, resident and retiring storage; it has
-no adapter scratch API (`shell_content/epoch_registry.rs:135-153`). Transport
-input/output accounting is already separate (`shell_transport/accounting.rs`).
-The file adapter therefore owns and reports this additional bounded charge.
-It never retains another copy of the staged prefix. Version 1 offers no upload
-readback or prefix replay: staging bytes are private to the resource owner,
-and its `lease` API is for accepted resources with real consumers. No new
-staging-read API is needed.
+See [pixel ring custody](sophia-owned-ring.md) for layout, bounds,
+cancellation and release. A walk to `upload` fails with `ENOENT`.
+ResourceBegin and ResourceEnd fail with `EINVAL` before transfer custody.
 
 ### Events, snapshots and acknowledgement
 
@@ -367,14 +480,36 @@ The rules are the WM journal's: strictly increasing sequences, byte offsets,
 whole records, reads that block at the tail, `EINVAL` past it and `ESTALE`
 below the retention floor. Acknowledgement releases transport retention only.
 
-Shell traffic is denser than WM traffic: frame permits, candidate outcomes and
-resource statuses. A component journal holds at most 256 records. 64 of them
-are the terminal reserve, equal to `max_control_records`
-(enforced in aggregate by `crates/sophia-runtime/src/shell_transport/control_budget.rs`). Only
-records that already hold a counted credit may use the reserve, so every
-promised response always has space. The other 192 hold unsolicited Session
-events (snapshot announcements, allocation invalidation, focus revocation,
-opening, content actions, closed) and unacknowledged history.
+A component journal holds at most 256 records. The terminal reserve is 64
+records, equal to `max_control_records`. An ordinary record such as an
+`Outputs` announcement can enter only if the resulting journal fits within
+192 records and the ordinary byte limit. **All retained records count**
+toward those limits, including unacknowledged control records. Content
+actions and allocation invalidations are control records and may use the
+reserve. Outstanding reservations reduce the room for other control records.
+A connection with bit 22 keeps one of those 192 places for a
+[label clear](#focused-window-labels-normative).
+
+For a queued response, distinguish three steps.
+
+1. **Admission.** Session takes responsibility for the record in its
+   output queue. A control credit covers this obligation. It does not
+   guarantee immediate publication.
+2. **Publication.** Session drains the queue in order. A blocked `Outputs`
+   announcement therefore holds up a credited response behind it. Once
+   the journal takes the response, the queue credit is free again. The
+   journal retains the record even if a frame transaction defers its
+   visibility to readers.
+3. **Acknowledgement.** The component frees the journal place by
+   acknowledging that sequence or a later one. Reading alone frees
+   nothing.
+
+An admitted [ring offer](sophia-owned-ring.md) has reserved places for its
+status and slot release. Its status waits its turn in the output queue,
+and the slot release follows the status. A refusal at admission writes
+both records directly to the journal, in that same order. The component
+can therefore receive a stale refusal before the queued `Outputs`
+announcement for the new generation.
 
 Byte bounds are derived from the largest Session-to-client record of each role
 profile. The file envelope's 32-byte header (as in [WM files](sophia-wm-files.md))
@@ -385,28 +520,66 @@ bound is 256 times that record, rounded up to the next power of two and capped a
 1 MiB. The terminal reserve is 64 times the largest terminal record. Snapshot
 objects are not journal records; their events only name the object.
 
-To bound a stalled reader, `journal_ack_progress_timeout` is 2000 ms. It is a
-separate constant from the 2000 ms peer-write timeout, which the socket layer
-owns; the same value treats a stalled reader like a stalled socket. When Session
-must append an unsolicited record and the non-reserve part of the journal is
-full, it waits for acknowledgement progress. If no acknowledgement advances
-within the deadline, that component alone is closed and revoked, as saturation
-does today. A reader that keeps acknowledging is never closed by this rule.
-Credited records never wait. There is no fake acknowledgement, overwrite,
-invented outcome or dropped owed record.
+The journal progress timeout (`journal_ack_progress_timeout`) is 2000 ms,
+independent of the socket's peer-write timeout. The clock starts when the
+output queue, or an indicator set or catalog that Session still owes,
+first finds no room in the journal. An acknowledgement that advances
+restarts it. Neither a read, a repeated acknowledgement nor another try by
+Session does. It stops when nothing is waiting for room. A visit that
+serves no input may start the clock but does not judge the deadline.
+
+Idle time does not count. At 2000 ms or more without progress while
+something waits for room, Session closes and revokes the affected
+component. Session does not acknowledge on the reader's behalf, overwrite
+records or invent outcomes to make room.
+
+### Status
+
+An attached component can open `status` before or after negotiation. It is
+listed after `ack`. Older servers may return `ENOENT` on walk. The `api`
+line and the binary files are unchanged. Do not attach a second client for
+monitoring.
+
+Each open pins one ASCII line of at most 160 bytes, including the final LF.
+Fields have exactly this order and one space between them.
+
+```text
+sophia-shell-status version=1 epoch=9 selected=none journal_records=0 journal_bytes=0
+```
+
+Numbers are unsigned decimal without leading zeros. `epoch` is the nonzero
+connection epoch, as in `api`. `selected` is `none` until negotiation
+completes, then the selected capability mask, which may be zero.
+`journal_records` and `journal_bytes` are occupancy: the unacknowledged
+events this attach can read from `events` at the moment of the open, and
+their complete encoded bytes, including headers. Credited and unsolicited
+records are counted together. A record Session has journaled but not yet
+made readable is not counted. The numbers are not remaining credit and do
+not say when a stalled reader is closed. The line names no other component,
+grant, output or resource, and is the same for every role profile.
+
+Reopen to refresh. The unopened file reports size zero. An open fid reports
+the pinned length and reads return EOF at or past it. Reading neither
+consumes nor acknowledges an event. The file is mode 0400; a write, create,
+truncate or append open is refused with `EACCES`. Revocation fences open
+status fids in the same way as other shell files.
 
 ### Per-role disclosure bounds
+
+The table gives the feeds for each role family. Revision 10 adds
+`owned-ring-v1` only under the root conditions above.
 
 The root names come from the vocabulary above. Snapshot bound is twice the sum of
 the disclosed feeds' caps (current plus one pinned older object) plus one
 shared 4 MiB build scratch.
+Every role below also discloses `transaction-reuse` when the extension is supported.
 
 | Role profile | Root names | Snapshot feeds and caps | Largest S-to-C record (file framing) | Journal bytes | Terminal reserve | Snapshot bound |
 | --- | --- | --- | --- | --- | --- | --- |
-| Bar (r6) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`, `outputs`, `upload/N`; `indicators` with bit 9 | outputs 1 KiB; indicators 32 KiB | AllocationResult, 200 B (32-byte header + 168-byte body) | 65,536 (256 x 200 = 51,200, rounded) | 12,800 | 4,261,888 |
-| Launcher (r7) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`, `outputs`, `catalog`, `upload/N` | outputs 1 KiB; catalog 4 MiB | NativeInput, 430 B (32-byte header + 398-byte body) | 131,072 (256 x 430 = 110,080, rounded) | 27,520 | 12,584,960 |
-| Dock (r8) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`, `outputs`, `catalog`, `upload/N` | outputs 1 KiB; catalog 4 MiB with r8 identities | AllocationResult, 200 B | 65,536 | 12,800 | 12,584,960 |
-| Descriptor (r1-r8) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`; selected `descriptors`, `tabs`, `shortcuts`, `catalog`, `indicators` feeds | descriptors 4 KiB; tabs 1 MiB; shortcuts 128 KiB; catalog 4 MiB; indicators 32 KiB | LauncherRequest, 352 B | 131,072 (256 x 352 = 90,112, rounded) | 22,528 | 6,561,792 with descriptors, tabs and shortcuts; add 8,388,608 for catalog and 65,536 for indicators |
+| Bar (r6) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`, `status`, `outputs`; `indicators` with bit 9; `focused-labels` with bit 22 | outputs 1 KiB; indicators 32 KiB; focused labels 4 KiB | AllocationResult, 200 B (32-byte header + 168-byte body) | 65,536 (256 x 200 = 51,200, rounded) | 12,800 | 4,261,888; add 8,192 with bit 22 |
+| Launcher (r7) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`, `status`, `outputs`, `catalog` | outputs 1 KiB; catalog 4 MiB | NativeInput, 430 B (32-byte header + 398-byte body) | 131,072 (256 x 430 = 110,080, rounded) | 27,520 | 12,584,960 |
+| Dock (r8) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`, `status`, `outputs`, `catalog` | outputs 1 KiB; catalog 4 MiB with r8 identities | AllocationResult, 200 B | 65,536 | 12,800 | 12,584,960 |
+| Descriptor (r1-r8) | `api`, `limits`, `events`, `transaction`, `submit`, `ack`, `status`; selected `descriptors`, `tabs`, `shortcuts`, `catalog`, `indicators` feeds | descriptors 4 KiB; tabs 1 MiB; shortcuts 128 KiB; catalog 4 MiB; indicators 32 KiB | LauncherRequest, 352 B | 131,072 (256 x 352 = 90,112, rounded) | 22,528 | 6,561,792 with descriptors, tabs and shortcuts; add 8,388,608 for catalog and 65,536 for indicators |
 
 All rows use native file record sizes. Descriptor feed disclosure, selected-feed
 accounting and combined descriptor/content grants follow
@@ -450,15 +623,8 @@ journal room is checked before a qid is spent. Opening `outputs` pins the
 current object; a second open on the same attach is `EBUSY`, and a pinned
 read never changes while newer objects are published.
 
-A `ResourceBegin` body adds the upload slot after the transaction ID (slot
-`u16` and six reserved bytes, then the payload). There is no chunk record:
-chunks are the slot's writes, assembled into canonical chunks as described in
-resource staging. The export reserves the slot at the accepted Begin, binds it
-when the store's `transfer_admitted` status is journaled, and ends the binding
-when the resource's accepted, rejected or cancelled status is journaled, so the
-binding follows exactly what the reader can observe. A record family not yet in the table is not carried: a component on the
-file wire whose owner queues such a record is closed rather than sent an IPC
-frame.
+Kinds 258 and 259 retain their numeric assignments and historical
+layouts. They cannot start or finish a revision 10 transfer.
 
 Candidates, pacing and content actions follow the same pattern.
 `FrameDemand`, `FrameDemandCancel` and `ActionAck` are submitted records, and
@@ -489,6 +655,7 @@ no transfer shapes. Kind numbers are reserved here before implementation:
 | --- | --- | --- | --- |
 | Object | `Catalog` 3 | 114-116 transfer, and 202 identities for r8 | The whole application catalog; for the dock, each entry with its r8 identity. Cap 4 MiB |
 | Object | `Indicators` 4 | 181-184 transfer | The whole indicator snapshot: active output, output statuses, indicators. Cap 32 KiB |
+| Object | `FocusedLabels` 8 | None; new | One optional label for each current output. Cap 4 KiB |
 | Event | `NativeOpening` 38 | 187 | Opening, catalog generation, state revision |
 | Event | `NativeFocus` 39 | 191 | The focus lease binding, minted only after an actual Presented |
 | Event | `NativeFocusRevoked` 40 | 192 | Binding and reason |
@@ -497,6 +664,7 @@ no transfer shapes. Kind numbers are reserved here before implementation:
 | Event | `NativeClosed` 43 | 197 | Opening and reason |
 | Event | `CatalogActivationOutcome` 44 | 201 | Activation, status and reason |
 | Event | `IndicatorActivationOutcome` 45 | 186 | The exact activation echo, status and reason |
+| Event | `WheelSteps` 59 | None; new | Whole wheel steps over one presented target |
 | Candidate | `NativeAllocationRequest` 266 | 188 | Parentless allocation, no reservation |
 | Candidate | `NativeCandidate` 267 | 189, 190 and 174 | A whole candidate plus opening, catalog generation, state revision, selection and rows |
 | Candidate | `NativeInputAck` 268 | 194 | Event and disposition |
@@ -504,6 +672,7 @@ no transfer shapes. Kind numbers are reserved here before implementation:
 | Candidate | `CatalogCandidate` 270 | 198, 199 and 174 | A whole candidate plus the catalog generation it presents |
 | Candidate | `CatalogActivate` 271 | 200 | The content action and catalog generation, never a command |
 | Candidate | `IndicatorActivate` 272 | 185 | Snapshot generation, output, indicator, action and event |
+| Candidate | `IndicatorStep` 282 | None; new | Asks for the one step a `WheelSteps` event allows |
 
 **Owner handoff.** These families are frame-shaped above the wire today, so
 B5 moves the seam up to typed values on both sides of the transport:
@@ -605,6 +774,18 @@ fixed before the peer connected.
   record: the component's authority is revoked and nothing is journaled for it.
 - A new permit for an output supersedes that output's pending, not yet
   submitted candidate: `CandidateOutcome` kind 4, reason 10 (superseded).
+- While the lock cover is installed, Session rejects complete panel and dock
+  candidates awaiting renderer submission with `CandidateOutcome` kind 3,
+  reason 11 (Cancelled). The grant stays live. A submitted frame still needs
+  its own renderer result. Cancellation changes neither the presented targets
+  nor the work area. Release ordinary resources through the usual retirement
+  request. On a frame stream the terminal returns credit and the owner
+  releases the cancelled frame's private copy. Its predecessor stays current.
+  Source settlement and resource release are independent.
+- When unlock restores the same candidate, its original `Presented` epoch
+  still identifies it. The client receives no second outcome. A fresh
+  click can use that epoch without a repaint from the client. A press
+  that began before the cover cannot activate a target after unlock.
 - A `Candidate` whose `pacing_permit` is not the output's current unconsumed
   permit (missing, wrong, cancelled or expired) is a stale record, handled
   like the stale cancel above: it gets `Submitted` custody, no
@@ -715,13 +896,174 @@ native launcher's analogous case above is Unknown (3).
 
 | Status | Reason | Trigger |
 | --- | --- | --- |
-| 0 Accepted | 0 | A snapshot has been published; the named `connection_epoch`/`snapshot_generation` match the snapshot last published; a published `IndicatorEntry` matches the named (`output`, `indicator`, `action`) triple exactly; that entry's `action` is nonzero; and (when ordinary input is disabled) `event_id` exceeds every previously accepted `event_id` on this connection; and the downstream admission step admits it. |
+| 0 Accepted | 0 | Session is unlocked and the request passes the interval check below. The connection epoch and generation match the last published snapshot. The output, indicator and nonzero action match one entry. The event passes the direct ID check or the ordinary linked-action check, and the WM admits the action. |
+| 1 Stale | 0 | The lock has started and unlock has yet to take effect, including during draining, or a direct request was accepted outside the currently open interval. This takes precedence over the other checks. |
 | 1 Stale | 0 | No snapshot has ever been published, or the named `connection_epoch`/`snapshot_generation` do not match the one last published. |
 | 1 Stale | 0 | Ordinary input disabled: otherwise eligible, but `event_id` does not exceed the connection's high-water mark. |
 | 1 Stale | 1 | Ordinary input enabled: `indicator_admission` finds no linked, still-awaiting action for the named `event_id` -- it is 0 or exceeds every event this connection has ever issued; no action with that `event_id` remains on the ledger (already collected once fully settled, or it was never an indicator-family action, e.g. a native-launcher or persistent-catalog action's `event_id`); its `action_ack_timeout_ms` deadline has passed; it was issued under a different `connection_epoch`; the WM has already recorded a decision for it (admitted or rejected), even though not yet acknowledged; or its own `output`/`indicator`/`action` differs from the ones named in this activation. Or, in either mode, the WM admission reports a duplicate. |
 | 2 Unknown | 0 | No published `IndicatorEntry` matches the named (`output`, `indicator`, `action`) triple. |
 | 2 Unknown | 2 | Otherwise-eligible, but the downstream admission step refuses for capacity. This family has no dedicated Capacity status; a capacity refusal is folded into Unknown/Budget here. |
 | 3 Unauthorized | 0 | A matching `IndicatorEntry` exists but its `action` is 0 (published but not activatable). |
+
+**Direct activation and lock.** With `INDICATOR_ACTIVATION` negotiated
+and ordinary input disabled, each connection numbers its sets from 1. Clients echo
+the number from the current connection. It can differ from the WM's
+generation. A change only to the active output may reuse the number.
+A new interval always gets a fresh number. Exhaustion ends the
+connection.
+
+The first set published while unlocked opens an interval. Locking
+ends it, even if Session unlocks before the next service pass.
+Indicators may still change while locked. After unlock Session opens
+the next interval only when it commits a fresh set and its announcement
+together. The contents may be unchanged. If the journal is full, Session retries
+on a later pass. The journal progress timeout covers the owed set.
+
+Session records the interval when it accepts a direct submission.
+Acceptance and admission must fall in the same open interval. An
+identical retry of an accepted submission keeps its original interval.
+A set published while locked does not open an interval.
+
+The direct event ID high-water mark starts at zero. Session raises it to
+the greater of its current value and the request's event ID on any lock
+or interval refusal, whatever snapshot the request named. It also raises
+it when a request passes every check before WM admission, even if the WM
+then refuses it. Other refusals leave it unchanged. After a lock or
+interval refusal, read the new set and submit a fresh request with an ID
+above the high-water mark.
+
+A request still unread when that set commits can be accepted
+in the new interval, even if the client predicted the number before
+unlock. Session cannot determine the client's send time.
+
+With ordinary input, lock revokes pending actions. A fresh action after
+unlock can use the current set without a forced publication. In either
+mode the lock leaves the grant unchanged. Retrying an outcome never
+repeats WM admission.
+
+### Workspace wheel (normative)
+
+A bar with bit 21 can turn wheel movement over an indicator into one WM action.
+The bit is denied by default. It requires bits 7, 8, 9 and 10 and
+`workspace-wheel #true` on that component. It is available only when exactly
+revision 10 is selected. Every other role and revision is refused.
+
+**Event.** `WheelSteps` names the exact presented target under the pointer and
+a signed count of whole vertical steps, from -16 to 16 and never 0. Positive
+means next. It carries no coordinates, raw deltas, device or seat. Horizontal
+movement sends nothing. Its `event_id` comes from the same counter as
+`Action`. It is a control record.
+
+**One at a time.** Session holds at most one unacknowledged `WheelSteps` for
+each connection. It sends no other until that one is acknowledged and any
+action it caused has settled. Movement in the meantime stays in a count bounded
+at 16 steps. Session sends the event only if a click's records would still fit.
+
+**Step.** The bar may answer with one `IndicatorStep` before its `ActionAck`.
+The request names the grant, the event and the indicator snapshot the bar is
+showing. It names no indicator, action or direction; Session takes those from
+the event. One event causes at most one action, whatever its count.
+
+**Acknowledgement.** Every `WheelSteps` needs an `ActionAck` with the same
+identity and disposition 1 (Consumed) or 2 (Stale). A late one still frees the
+place. A step after the acknowledgement is Stale.
+
+**Outcome.** Every `IndicatorStep` within the connection's grant gets one
+`IndicatorActivationOutcome` with its transaction, connection epoch, snapshot
+generation and event ID. A wrong grant is fatal, as for `ActionAck`.
+
+| Status | Reason | Trigger |
+| --- | --- | --- |
+| 0 Accepted | 0 | The WM admitted the action. |
+| 1 Stale | 0 | The event is unknown, already answered or acknowledged, or older than `action_ack_timeout_ms`. |
+| 1 Stale | 0 | The snapshot or WM connection changed, the target is no longer presented in the same place, or its indicator no longer offers the target's action. |
+| 1 Stale | 0 | Session is locked, or a lock, button press or other barrier came after the event. |
+| 2 Unknown | 2 | WM admission refused for capacity. |
+| 3 Unauthorized | 0 | The WM offers no step in that direction for that indicator, or the step's action is not one that a published indicator on that output offers. |
+
+Session never retries a refused step or aims it at a newer snapshot. It never
+works out an order from slots, state bits or labels. While locked it sends no
+`WheelSteps`.
+
+### Focused-window labels (normative)
+
+A bar with bit 22 can read `focused-labels`. The bit is denied by default. It
+requires bits 7 and 9 and `focused-label "class"` on that component. It is
+available only when exactly revision 10 is selected. Every other role and
+revision refuses it. The grant and setting are fixed for the connection.
+Withdrawing them ends the connection.
+
+**Content.** A publication is a *set* or a *clear*. A set has exactly one row for
+each output in the newest `Outputs` object announced on this connection, in the
+same order and with the same output generations. A clear has no rows. An output
+with no row has no label. A present label is the application class of the window
+focused on that output. It is never the window title. A label is present only
+while all of these hold:
+
+- the output has a committed focused window that can still receive input;
+- the metadata broker holds a current descriptor for that window; and
+- the broker's current rule for that window is `ClassOnly`.
+
+The `None` rule always gives an absent label. `Full` also gives an absent
+label, because its descriptor text can be a title. Text that fails this
+contract's text rule is absent. An absent label does not say why. The object
+carries no window identity, list, icon, trust level or action, and a window
+change that leaves every row equal is not published.
+
+**Publication.** Each object replaces the previous one completely. `generation`
+starts at 1 on each connection and increases by one with each publication, set
+or clear. Nothing is published during a lock.
+
+- Session publishes a *set* when the rows differ from the last published rows,
+  every earlier `FocusedLabels` announcement on this connection has been
+  acknowledged, no queued record or output facts are waiting to be journaled,
+  and the journal has ordinary room. After a clear it also waits until some
+  output has a label. Changes made meanwhile are not queued. Session reads the
+  facts again when it can publish.
+- Session publishes a *clear* in the first service pass in which it finds that a
+  published label is no longer current and it cannot publish a set. This
+  includes loss of focus, input eligibility, descriptor or disclosure, a changed
+  class and a removed output. A clear does not wait for an acknowledgement or
+  for queued records. At most one clear is unacknowledged. Until it is
+  acknowledged, Session publishes no other label object.
+
+**Room for a clear.** On a connection with bit 22, one record and 56 bytes of
+the ordinary journal room are kept for the announcement of a clear, except while
+a clear is unacknowledged. Ordinary records are then limited to 191. The
+terminal reserve and the journal's total bounds are unchanged. This guarantees
+room for one clear. It does not increase the room for any other record.
+
+**Order.** A clear may be announced before records that were already waiting to
+be journaled, including `Outputs`. Those records keep their order and take later
+sequences. A client must not infer from a clear that an earlier request was
+answered or that the outputs changed.
+
+A client must fetch the newest announced object and acknowledge as usual. It
+does not need to read an object that a newer one has replaced. Acknowledgement
+releases records only. It does not confirm that a label was read or drawn, and
+Session cannot tell when a client has stopped showing one. The
+[journal acknowledgement limit](#events-snapshots-and-acknowledgement) applies
+unchanged. A clear does not restart it.
+
+**Opening.** `focused-labels` gives `EAGAIN` only before the first publication on
+a connection. After that a fresh open always returns the newest published
+object. Once a clear is published, a fresh open cannot return the old label.
+The generation inside the object is authoritative, because an open can return
+a newer object than the announcement being handled.
+
+**Pinned files.** A file opened earlier keeps its exact bytes through a clear, a
+later set and a lock. Session cannot withdraw those bytes or pixels the client
+has already drawn. Only the end of the connection invalidates the file. While
+it is open, a second open on the same attach gives `EBUSY`, so a client must
+close it to read the clear.
+
+**Lock.** From the start of locking until unlock completes, Session publishes
+neither sets nor clears, including during shutdown and output changes. If a
+label stops being current during a lock, the object published before the lock
+can still be opened until unlock. After unlock the rules above apply at once to
+the current facts. A component that connects during a lock gets `EAGAIN` until
+Session publishes after unlock. This rule covers `focused-labels` only.
+`indicators` can still change during a lock.
 
 ### Native launcher lifecycle and clocks (normative)
 
@@ -738,13 +1080,22 @@ candidates and activations for the old generation; it can continue acknowledging
 input while awaiting close or termination. An arbitrary runtime fixture that
 republishes a catalog is not evidence that production Session supports it.
 
-Session advances `facts_generation` when output facts change. The Outputs object
+Session advances `facts_generation` when output facts change, including a change
+to the admitted image-channel import-format set. An unchanged set does not
+advance the generation. Publish the new image-formats snapshot before the
+Outputs announcement; its formats generation equals `facts_generation`.
+The Outputs object
 and its ObjectPublished announcement carry that same generation. A candidate
 must name the Session's current facts when validated and when taken for renderer
 submission. Fetch the facts used to build the candidate, and disarm that local
 scene when a newer Outputs announcement arrives. This reduces stale work but
 does not eliminate a race with a later server update. The announcement does not
 reserve that generation for the client.
+
+A format-only change therefore requires components to fetch current facts and
+rebuild/resubmit candidates. This is the accepted topology cost of the
+[image-channel contract](sophia-image-channel.md); current byte-only production
+does not yet publish import formats. Old open snapshots remain immutable.
 
 Production Session supplies `interaction_generation` **1** to the native and
 ordinary shell candidate owners. It is not client-selected authority and is not
@@ -796,11 +1147,11 @@ produces FramePermit state 2/reason 6; a candidate subsequently naming it follow
 the fatal stale-permit rule above. A client that judges a permit too old locally
 must not treat that judgement as a server cancellation or send a speculative
 cancel for it. It must wait for authoritative expiry/cancellation before asking
-for another permit when it leaves the old permit unused. A client must not send
-a new FrameDemand while that output has an outstanding permit or an assembling
-candidate: current Session propagates the resulting grant refusal as a fatal
-error. Grant refusal from saturated owner capacity is likewise fatal. These
-rules provide no guarantee that a candidate sent
+for another permit when it leaves the old permit unused. One standing demand
+can wait alongside an outstanding permit or assembling candidate. Session
+skips the output until a slot opens. If the output or named allocation is
+lost first, the cancellation names permit ID zero. These rules provide no
+guarantee that a candidate sent
 before a local deadline reaches the owner before expiry. Changing that failure
 policy or adding a usable issue timestamp is separate contract work (t262).
 
@@ -874,23 +1225,19 @@ add for 9P:
 
 - an attach on another component's socket;
 - a submit replayed across epochs;
-- a stale snapshot object or upload slot after replacement;
+- a stale snapshot object or ring offer after replacement;
 - one component's slow reader while the others progress;
-- a disconnect with a bound, partially written slot (staging released,
+- a disconnect with an outstanding offer (staging released,
   referenced storage retained);
 - revocation while a candidate is presented.
 
 ## File descriptors and GPU
 
-Version 1 carries bytes only. 9P has no descriptor transfer, and a v9fs mount
-could not carry one. Using SCM_RIGHTS on the same socket would be a side
-channel outside the protocol. Pixels stay copied exactly as today.
-
-A 4 MiB resource needs about 64 writes at a 64 KiB msize, compared with 65
-chunks today. DMA-BUF or sealed memfd import remains a separate future
-contract (`docs/sophia-shell-v1-direction.md`, ADR `mn4mzcnf`). It would need
-its own admission, GPU-grant coupling and retirement. The GPU grant is
-unchanged and still cannot retract an already-open render-node descriptor.
+The [image descriptor channel](sophia-image-channel.md) runs beside 9P.
+The API continues to advertise `fd_transfer=none`. The October 18
+[sealed-memory amendment](notes/decisions/qujwzrdz-admit-shell-content-through-a-negotiated-descriptor-channel-beside-the-9p-wire.md#accepted-amendment--immutable-shared-buffers-october-18-2026)
+withdrew byte fallback. Revision 10 replaces the r9 sealed CPU source
+with the owned ring. DMA-BUF has separate admission and retirement rules.
 
 ## Compatibility and revision skew
 
@@ -903,7 +1250,12 @@ unchanged and still cannot retract an already-open render-node descriptor.
 
 The C and Rust desktop SDKs expose native records over standard 9P2000.L.
 Client implementations and their dependency pins belong in their repositories.
-Revision 9 and overview capability bit 13 are not part of this accepted contract.
+The table lists the base profiles. CPU image producers negotiate revision
+10 and bit 15 in addition to their role capabilities. Session checks the
+base profile before confirming revision 10. Bit 13 is retired. Bit 14
+requires an enabled capture build and a configured DMA-BUF source.
+See [the image channel](sophia-image-channel.md) for revision-specific
+ResourceStatus reasons.
 Skew is resolved by revision and capability negotiation, with no wire fallback.
 Supervisor replacement starts a fresh process and epoch; reconnect never replays
 unsettled submissions.
@@ -934,7 +1286,7 @@ is not enough; content-profile evidence must also cover the r7 launcher and r8 d
 
 - negotiation for each exact profile;
 - allocation;
-- slot upload, including split, cancelled and fenced writes;
+- ring registration, slot offer, cancellation, release and refusal of byte uploads;
 - candidates and pacing;
 - action acknowledgement;
 - r7: native opening, focus lease, semantic input, activation and close;
@@ -968,12 +1320,24 @@ Rows marked as product gaps belong to their own tasks, not to this transport.
 | Dock (Provlita, r8) | Per-output allocations and edge reservations, checked against the allowed reservation extent. Pinned tiles from the catalog, with r8 identities at the 4 MiB cap. Activation names the catalog generation and slot and is accepted only against the Presented target. Launch context taken by Session from the committed WM output context, refused when stale. Replacing the dock does not disturb bar or launcher. Retained dock content retires after revocation, and storage is reclaimed. | Running-window feed (t043); reservation arbitration (t106) |
 | Launcher (Bemenu, r7) | Opening from Session; parentless allocation with no reservation. Focus lease minted only after an actual Presented, and FocusRevoked on loss. Semantic input with stale acknowledgements. A query edit disarms activation. Activation admits a queue slot only; the revocation semantics above hold. Close, and the opening timeout. | Popout workflow (t099) |
 | Bar (Lom, r6) | Panel allocation per output with its reservation. Indicator snapshot and exact activation echo. Presented work-area bands survive reconnect until the new first Present. Content upload and retirement within role limits. | Recovery (t100) |
-| Legacy descriptor (Narthex, r1-r8) | Descriptor snapshot, candidate, activation and ack; tabs; shortcuts and reference; launcher catalog when r4 and bit 5 are selected. Reservation via candidate, and withdrawal. | Overview r9 exists only on the unmerged `overview` branch |
+| Legacy descriptor (Narthex, r1-r8) | Descriptor snapshot, candidate, activation and ack; tabs; shortcuts and reference; launcher catalog when r4 and bit 5 are selected. Reservation via candidate, and withdrawal. | The parked `overview` branch has no reserved revision or capability bit; its informal r9/bit-13 claim is withdrawn. Revival needs fresh allocation (currently r11/bit 16) |
 
 ## Budgets
 
-These are the accepted acceptance budgets, not measurements. They are stated
-before measurement and cannot be relaxed after a result.
+**Current task acceptance (October 21, 2026):** niltempus replaced t331/t252's
+numerical performance gates with four functional owned-ring workloads, one
+report-only native performance run on crunch (t331), and one attended 60 Hz
+desktop run with input, component replacement and rollback (t252). Reuse existing
+correctness/security evidence. See the
+[accepted exit and deferred t343 qualification](notes/plans/mvbubiv9-reduce-shell-9p-allocation-overhead-against-the-paired-ipc-baseline.md#current-exit--accepted-october-21-2026)
+and [t252 exit](notes/plans/jlftaw00-migrate-desktop-roles-to-a-daily-driver-9p-control-bus.md#t252--join-and-accept-the-shell-path).
+Custody, isolation, queue bounds, release correctness and protocol deadlines are
+unchanged. Vello promotion and the broader performance matrix do not block these
+tasks.
+
+The table below preserves the historical numerical targets for t343, not active
+t331/t252 performance gates. Earlier failures remain failures under their original
+method; none becomes a pass through this amendment.
 
 | Measure | Budget |
 | --- | --- |
@@ -986,6 +1350,25 @@ before measurement and cannot be relaxed after a result.
 
 Each distribution reports p50, p95 and p99, the maximum, and every timeout,
 with the same client, workload and output on both transports.
+
+### Cost accounting scope (accepted October 15, 2026)
+
+For the historical B9 cost method, measure steady-state Session plus client: CPU across all
+their threads, including foreign-library CPU, and Rust global allocation and
+reallocation calls. Divide CPU by exact uploaded MiB (1,048,576 bytes) and
+allocation operations by offered frames. Include preparation, encoding,
+transport, owner processing, presentation, retirement and intervening work
+within the declared workload interval. Do not subtract idle costs.
+
+Exclude startup before that interval, WM/authentication/helper processes,
+foreign allocation calls, GPU allocations and kernel allocations. This scope
+does not establish whole-desktop efficiency. Use separate instrumented cost
+and ordinary latency runs. A cost pass requires the 9P upper bound to be at
+most 1.10 times the paired IPC lower bound; overlapping uncertainty is not a
+pass. The optimization objective is to beat IPC on both measures, established
+only when the 9P upper bound is below the IPC lower bound. The +10% acceptance
+ceiling describes the original numerical qualification, now deferred to t343;
+it is not an active t331/t252 exit. Correctness and protocol limits remain unchanged.
 
 ## Amendment 1 (2026-09-26): native bodies, IPC-independent records
 
@@ -1036,3 +1419,22 @@ The remaining public IPC is tracked separately:
   it is Session-initiated, holds no pre-reserved credit (`crates/sophia-runtime/src/shell_content/allocations.rs:379-407`),
   and uses the non-reserve journal space. A guaranteed variant would reserve +16
   (`max_allocations_total`).
+
+## Revision 10: owned-ring CPU images
+
+Revision 10 allocates capability bit 15, `OWNED_RING`, with
+`CONTENT_SURFACE` (bit 7). The [owned-ring contract](sophia-owned-ring.md)
+and [byte layout](../protocol/sophia-owned-ring-v1.kdl) govern registration,
+slot offers and release. The authenticated root discloses `owned-ring-v1`
+only after the image channel is ready with source kind 4. Its D4E1 events
+share the journal sequence and acknowledgement custody; dispatch their magic
+before attempting the ordinary shell header decode, only on r10 with bit 15.
+
+Shell r9 sealed CPU ingress is retired. When image negotiation cannot select
+r10, refuse with UnsupportedRevision; when r10 is in range but sealed bit 13
+is required, refuse that capability. Metadata-only r1–r8 profiles remain
+unchanged. Neither revision nor capability is inferred from the other. Lock
+r2 and DMA-BUF retain their separate contracts. The parked overview proposal
+must use a later allocation; it does not own r10 or bit 15.
+
+For eligible Linux rev10 panels, the optional [control ring](sophia-control-ring.md) bootstraps on the authenticated image descriptor channel. Both queue descriptors travel on that channel.

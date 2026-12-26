@@ -1,116 +1,39 @@
 # Sophia desktop SDK for C
 
-Native C99 libraries for Sophia desktop components. This repository builds
-without a Sophia checkout and uses no Rust code. Nim clients can use its C API.
+C99 client libraries for the [Sophia](https://github.com/sophia-org/sophia)
+desktop. A window manager, shell, output tool or lock screen links them to
+speak Sophia's file contracts over 9P2000.L. The libraries build without a
+Sophia checkout and contain no Rust. Other languages can bind to the C API,
+as [Hagia](https://github.com/sophia-org/hagia) does from Nim.
 
-## SDK scope
+The [Rust SDK](https://github.com/sophia-org/sophia-desktop-sdk-rs) covers the
+same roles, and the two are kept in step. [API parity](docs/parity/api.md)
+records how their operations correspond.
 
-One desktop SDK per language covers Sophia's WM, shell, output and admin/control
-roles. Role modules share standard 9P2000.L transport, bounded I/O and custody
-rules; they are not separate SDK repositories. Nim uses this SDK through thin C
-bindings. The target is the complete functionality of the former IPC APIs over
-Sophia's admitted file contracts, without IPC fallback or private 9P opcodes.
-WM and shell clients use file contracts exclusively.
+The SDK is experimental. A release is a pinned source revision, and the ABI
+can change between 0.x releases.
 
-[COVERAGE.md](COVERAGE.md) distinguishes that requirement from implemented and
-tested support. A missing server file contract is a migration gap, not permission
-to tunnel the old socket protocol through a file.
+## What it contains
 
-## Current coverage
+There are two static libraries. `libsophia-9p.a` is a nonblocking 9P2000.L
+client with no knowledge of any desktop role. `libsophia-desktop.a` builds on
+it and holds the record codecs and sessions for each role: window manager,
+shell, output, administration, metadata broker, portal and lock provider. It
+also holds launch authentication, namespace discovery and the image adapters
+that pass CPU pixels to Sophia in sealed shared buffers.
 
-Release 0.9.0 provides a generic nonblocking 9P2000.L client, shell file
-records and sessions for bar (r6), native launcher (r7) and persistent
-catalog/dock (r8), WM and output file codecs and sessions, and an experimental
-lock provider codec and client. WM and shell socket
-compatibility is removed; recovery uses a complete compatible older desktop release.
-WM file record codecs and a bounded WM session pass scripted-peer tests and
-Sophia's production WM export gate, and Hagia uses them through thin Nim
-bindings. The WM session requires the exact `api` file naming the output role's
-9P2000.L transport and refuses the retired `current_ipc` value. The WM codec
-also carries the additive chord lifecycle (`action_lifecycle`): Configuration
-rows declaring lifecycle actions and the ActionLifecycle cause, plus, with
-`chord_actions`, the ChordAction cause that marks a chord's own activations, and
-`held_capture`, which lets an Overlay presentation carry a keyboard output and
-bindings while a chord is held. The codec carries presentations unchanged; the
-session negotiates `held_capture` only with `surface_instances` and
-`presentation_actions`, and it is tested against scripted peers only.
-The output file
-codec and session pass scripted-peer tests, Sophia's production output export
-exchange and Sophia's attended native output acceptance on one card with two
-heads (see provenance for its scope). The output default rollout and other
-physical configurations are not qualified here. The admin file client is not
-implemented yet.
+A session borrows a descriptor and storage that the caller owns. The caller
+runs the event loop, polls the descriptor and enforces its own deadlines. No
+session reconnects or replays work by itself.
 
-Descriptor codecs and profile selection use the native layouts in
-`spec/sophia-shell-files-v1.kdl` and the rules in `spec/sophia-shell-descriptors.md`.
-Scripted tests cover readiness and snapshot custody. Sophia's independent C
-production-export, descriptor host and protected presentation gates cover this
-SDK's descriptor role; see provenance for the candidates and limits.
-See [coverage](COVERAGE.md#parity-gate) for the remaining migration work.
-
-The WM file codec (`sophia_wm_files.h`) covers API-1 envelopes, typed scalar
-bodies, cycle causes, complete section bounds and negotiated section disclosure.
-`sophia_wm_records.h` supplies all 23 neutral fixed row codecs without socket
-framing. These enforce structural wire rules; Session still validates scene,
-geometry, policy phase and authority. The focused codec test uses literal
-bodies and the pinned golden row corpus, not a live export. The fixed rows are
-generated from the `row-layouts` block of the WM file KDL with
-`python3 tools/generate_wm_rows.py`. `make check-generator` checks the
-generated files and the generator's parser controls; Python is not a library
-build dependency. `compatibility.json` sets `wm_files=true` because the
-production WM export gate has passed (Sophia `c4e17899e`).
-
-The WM session (`sophia_wm_session.h`) owns file bootstrap, immutable candidate
-submission, custody tickets, cumulative acknowledgements and snapshot pins.
-For authenticated endpoints, `sophia_ws_open_attached` continues on the exact
-quiescent wire and root returned by `sophia_launch_auth`. It borrows both
-without Tversion or another attach; callers retain their storage until close.
-The constructor requires eight request slots, sixteen fids and no other live
-fid or pending request. It schedules bootstrap immediately for poll-first
-callers. See the header for storage and overlap requirements.
-It accepts a borrowed fd and caller-owned storage; policy and profile decisions
-remain with the caller and server. See [the WM API notes](src/README-wm.md) for
-lifetimes, deadlines and evidence limits.
-
-The bounded shell session (`sophia_shell_session.h`) provides atomic local queue
-admission, per-record custody tickets, paced retries, object acknowledgement
-barriers, uploads, and poll integration. Applications still consume events,
-fetch announced objects, acknowledge progress, and enforce role deadlines.
-The native launcher layer (`sophia_shell_native_session.h`) adds opening,
-allocation, candidate, focus and input acknowledgement state. Its unit tests
-use a scripted session; Sophia maintains separate production-export harnesses.
-Permit deadlines are advisory and cannot guarantee server validity at ingest.
-
-The record-level API and explicit nonblocking connection helper
-(`sophia_desktop_connection.h`) are also available. The helper
-requires `SOPHIA_SHELL_9P_SOCKET`, refuses the retired `SOPHIA_SHELL_SOCKET`,
-authenticates the same-user peer and transfers its fd to the file client.
-The caller polls and enforces a connection deadline. See
-[the shell API notes](src/README-shell.md) for buffer lifetimes and wire behavior.
+Roles differ in how far they have been tested. The lock provider follows a
+draft contract and can change incompatibly. [Coverage](docs/coverage.md) says
+what each role must do, what is implemented and what has been tested, and
+[compatibility.json](compatibility.json) states the same facts for tools.
 
 ## Build and test
 
-The development authentication API, `sophia_launch_auth.h`, borrows fresh role
-and launch-channel 9P clients and caller-supplied monotonic time. Initialize it
-with `sophia_la_init`, advance it with `sophia_la_service`, and poll both fds plus
-`sophia_la_next_wake` until ready or terminal. It relays only the challenge from
-its own afid and never falls back to ordinary attach. The total deadline is
-five seconds, including cleanup; the caller owns descriptor closure on failure.
-The helper performs no environment lookup or principal selection.
-
-On success, `sophia_la_root` names the admitted role root. For lock providers,
-pass it to `sophia_lc_init_attached`; that constructor starts at `api`, preserving
-the authentication and transport identity. It refuses a busy wire or unknown
-root. Output clients pass that same wire and root to `sophia_os_open_attached`,
-which starts at `api` without resetting or reattaching the transport. It borrows
-the quiescent wire with its root as the only fid; output state and storage must
-be disjoint from that wire and its storage. Its lifecycle tests run through both
-the fresh-wire and admitted-root constructors. WM and shell constructors still
-need an explicit admitted-root entry point.
-This is a candidate API, not an automatic migration of existing applications.
-
-Requires a POSIX system, a C99 compiler, GNU make, ar, and sha256sum. Tests use
-Unix socket pairs; they do not discover or connect to a desktop.
+You need a POSIX system, a C99 compiler, GNU make, `ar` and `sha256sum`.
 
 ```sh
 make -j"$(nproc)"
@@ -118,103 +41,52 @@ make -j"$(nproc)" check
 make install PREFIX=/usr/local DESTDIR=/path/to/staging
 ```
 
-The static libraries are:
+The tests use Unix socket pairs. They never look for a running desktop or
+connect to one.
 
-- `libsophia-9p.a`: generic transport, link with `-lsophia-9p`.
-- `libsophia-desktop.a`: WM, shell and output file codecs/sessions; link with
-  `-lsophia-desktop -lsophia-9p`.
+Headers install under `include/sophia-desktop`, except the experimental
+`sophia_shared_memory.h`. The pkg-config packages are `sophia-9p` and
+`sophia-desktop`. To use the role clients, link `-lsophia-desktop -lsophia-9p`.
+For the transport alone, link `-lsophia-9p`.
 
-Headers install under `include/sophia-desktop`; pkg-config packages are
-`sophia-9p` and `sophia-desktop`.
-The package name uses SDK terminology; `-dev` is reserved for a distribution's
-development package. Releases are consumed as pinned source revisions; no
-stable ABI is promised across 0.x releases.
-The machine-readable coverage declaration is [compatibility.json](compatibility.json).
+## Contracts
 
-## Contract and integration
+Sophia owns the contracts. The `spec/` directory holds copies of them, each
+pinned to a Sophia revision in the [provenance record](docs/provenance.md),
+and `make check-spec` verifies their digests. Changing a copy means naming a
+new source revision and updating its digest.
 
-Sophia owns the normative contracts. `spec/` holds immutable copies pinned in
-[PROVENANCE.md](PROVENANCE.md) and checked by `make check-spec`. Changes require
-an explicit source revision and digest update. Local tests cover literal file
-vectors, pipeline failure sequences, and neutral WM row corpora. Sophia owns
-the real-export integration tests and the independent Go oracle.
+The tests here run against literal file vectors, scripted peers and Sophia's
+golden records. Tests against Sophia's real exports live in the Sophia
+repository.
 
-Local queue admission, server Submitted custody, and semantic outcomes are
-separate stages. A sent record without observed Submitted has unknown custody
-after disconnect. Clients must not replay it into a new attach epoch.
+One rule about custody applies to every role. Queuing a record locally, the
+server reporting it Submitted and the server reporting its outcome are three
+separate stages. If the connection drops after a record is sent and before
+Submitted is seen, the client cannot know whether the server has it, and it
+must not send the record again on a new attach.
 
 ## Platforms
 
-Linux is the initial tested platform. FreeBSD is the next qualification target;
-OpenBSD and NetBSD require separate native test results. Keep wire codecs and
-lifecycle logic portable, with OS-specific socket and credential code in a small
-adapter. 9P2000.L error numbers are wire values, independent of host errno.
-The connection helper includes a FreeBSD credential adapter, still untested on
-a native FreeBSD runner. This is preparation for qualification, not a support claim.
-BSD support requires native CI for socket behavior, peer authentication, retry,
-revocation and protocol tests. Cross-compilation alone is insufficient. The
-first Linux release does not wait for BSD qualification.
+Linux runs the full suite. macOS, FreeBSD, NetBSD and OpenBSD use
+`getpeereid` to check the effective user on a local desktop connection.
+On these systems `make check` names the four Linux image and handoff
+fixtures it leaves out. It still checks that invalid image requests fail
+and that a valid request for unsupported sealed storage leaves the caller's
+outputs unchanged.
 
-License: BSD-3-Clause; see [LICENSE](LICENSE).
+Building the adapter alone does not qualify a desktop or enable pixel
+transport. 9P2000.L error numbers are wire values independent of the
+host's errno.
 
-## Output role
+## Documentation
 
-`sophia_output_files.h` encodes and decodes the output file records in
-`spec/sophia-output-files-v1.kdl`. A published Topology is authoritative, so
-decoding also applies the snapshot invariants in `spec/sophia-output-files.md`;
-proposals decode structurally and reach the server's topology owner for
-semantic validation.
+The [documentation index](docs/README.md) lists the guides for each role, the
+parity records, the release notes and the provenance record. The shell and
+window manager API notes sit beside the headers in
+[src/README-shell.md](src/README-shell.md) and
+[src/README-wm.md](src/README-wm.md).
 
-`sophia_output_session.h` owns one output attach: bootstrap, negotiation,
-submission custody, cumulative acknowledgements and topology fetches. Each
-ObjectPublished event is presented only after the SDK has read that exact
-object (matching Qid path and epochs) and released its handle, so the ack
-that follows consumption never precedes the full read. The next proposal opens
-its transaction only after the previous Submitted is acknowledged. EAGAIN
-retries identical bytes; other refusals settle the ticket. A negotiation
-refusal ends the session after its acknowledgement.
-`sophia_desktop_output_environment` requires `SOPHIA_OUTPUT_9P_SOCKET` and
-refuses the retired `SOPHIA_OUTPUT_SOCKET`.
+## License
 
-Revision 1 does not publish a head's current transform or VRR policy, and a
-proposal restates them for every enabled head. Callers must obtain explicit
-values rather than defaulting them.
-
-## Lock provider role (experimental)
-
-The lock API is experimental. The pinned contract (Sophia's signed master
-merge `61d545c90`, see PROVENANCE.md) still marks itself as revision 1
-(draft), and Sophia has not yet accepted it explicitly. It can change
-incompatibly before that acceptance. `compatibility.json` sets
-`lock_files=false` until the contract is accepted and Sophia's production
-lock export gate passes with this SDK vendored.
-`sophia_lock_files.h` encodes and decodes the records in
-`spec/sophia-lock-files-v1.kdl`, checked against Sophia's golden records.
-
-`sophia_lock_client.h` owns one lock provider attach: it reads `api` and
-`limits`, negotiates (with any UI chords), and handles submission custody,
-cumulative acknowledgements, lock object fetches and uploads to
-`upload/<slot>`. Negotiated, Refused and Submitted are consumed internally;
-every other event is acknowledged only after the caller consumes it. An
-ObjectPublished is presented only after the SDK has read that exact lock
-object. One whose object was already replaced is consumed unread, because
-the newer object's announcement follows it. A provider renders only: it never
-sees the secret's characters and cannot enter or leave the locked state. The
-client does not discover the socket (`SOPHIA_LOCK_9P_SOCKET`) or reconnect;
-a replacement process gets a new connection and a new client.
-
-### Bounded lock uploads
-
-`sophia_lc_upload_window(client, writes)` opts into up to eight ordered Twrites
-on the same upload fid. The default remains one. Reserve at least five wire
-request slots beyond the upload window for event reads, acknowledgements,
-submission custody and object reads. The caller still supplies one borrowed
-chunk; ready means every byte was acknowledged, never merely queued.
-
-Cancellation can interrupt a chunk: no further writes are issued, outstanding
-replies drain, and Cancel follows on the same transaction. Keep the chunk alive
-until pending ends (or dispose a terminal connection). A positive short write
-is retried in single-write mode. In pipelined mode it cancels that resource,
-because later requests may already name offsets beyond the peer's cursor. It
-never replays an ambiguous write or publishes incomplete pixels. No wire
-contract changed. Callers must recompile for the enlarged 0.x client struct.
+BSD-3-Clause. See [LICENSE](LICENSE).

@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "control.h"
 #include "../shell_files/session_internal.h"
 #include <limits.h>
 #include <poll.h>
@@ -31,15 +32,31 @@ static int disjoint(const void *left, size_t n, const void *right, size_t m)
     return !n || !m ||
            (a <= UINTPTR_MAX - n && b <= UINTPTR_MAX - m && (a + n <= b || b + m <= a));
 }
-int sophia_ss_open_fd_staging(struct sophia_ss *s, int fd, const struct sophia_ss_config *config,
-                              void *storage, size_t bytes, void *transaction, size_t capacity)
+static int open_session(struct sophia_ss *s, int fd, struct sophia_9p_client *admitted,
+                        uint32_t root, const struct sophia_ss_config *config,
+                        void *storage, size_t bytes, void *transaction, size_t capacity)
 {
     size_t needed, wire;
     struct sophia_sf_buffers buffers;
+    struct sophia_ss_config copied;
     int r;
     if (!s || !config || !storage || !config->queue_slots || config->queue_slots > SOPHIA_SS_SLOTS)
         return SOPHIA_9P_ARGUMENT;
     needed = sophia_ss_storage_bytes(config->msize, config->queue_bytes);
+    if (admitted) {
+        size_t wire_bytes = sophia_9p_storage_bytes(admitted->offered, admitted->capacity);
+        if (!sf_session_attached_wire(admitted, root, SOPHIA_SS_FIDS) ||
+            admitted->msize != config->msize ||
+            !disjoint(s, sizeof(*s), admitted, sizeof(*admitted)) ||
+            !disjoint(s, sizeof(*s), admitted->storage, wire_bytes) ||
+            !disjoint(storage, needed, admitted, sizeof(*admitted)) ||
+            !disjoint(storage, needed, admitted->storage, wire_bytes) ||
+            !disjoint(transaction, capacity, admitted, sizeof(*admitted)) ||
+            !disjoint(transaction, capacity, admitted->storage, wire_bytes) ||
+            !disjoint(config->object_storage, config->object_capacity, admitted, sizeof(*admitted)) ||
+            !disjoint(config->object_storage, config->object_capacity, admitted->storage, wire_bytes))
+            return SOPHIA_9P_ARGUMENT;
+    } else if (fd < 0) return SOPHIA_9P_ARGUMENT;
     if (!needed || bytes < needed || !disjoint(s, sizeof(*s), storage, needed) ||
         ((!transaction) != (!capacity)) ||
         (transaction && (capacity < SOPHIA_SS_RECORD_BYTES || capacity > SOPHIA_SF_MAX_TRANSACTION)) ||
@@ -55,12 +72,19 @@ int sophia_ss_open_fd_staging(struct sophia_ss *s, int fd, const struct sophia_s
     buffers = (struct sophia_sf_buffers){config->object_storage, config->object_capacity,
                                        transaction, capacity};
     wire = sophia_9p_storage_bytes(config->msize, SOPHIA_SS_REQUESTS);
+    copied = *config;
     memset(s, 0, sizeof(*s));
-    r = sophia_9p_init(&s->wire, fd, config->msize, SOPHIA_SS_REQUESTS, SOPHIA_SS_FIDS, storage,
+    config = &copied;
+    if (admitted)
+        r = sophia_sf_client_init_attached(&s->files, admitted, root, config->offer,
+                                           config->profile, &buffers);
+    else {
+        r = sophia_9p_init(&s->wire, fd, config->msize, SOPHIA_SS_REQUESTS, SOPHIA_SS_FIDS, storage,
                        wire);
-    if (!r)
-        r = sophia_sf_client_init_buffers(&s->files, &s->wire, config->offer, config->profile,
+        if (!r)
+            r = sophia_sf_client_init_buffers(&s->files, &s->wire, config->offer, config->profile,
                                           &buffers);
+    }
     if (r) {
         s->state = SOPHIA_SS_FAILED;
         return r;
@@ -71,6 +95,23 @@ int sophia_ss_open_fd_staging(struct sophia_ss *s, int fd, const struct sophia_s
     s->next_ticket = 1;
     s->state = SOPHIA_SS_NEGOTIATING;
     return 0;
+}
+int sophia_ss_open_fd_staging(struct sophia_ss *s, int fd, const struct sophia_ss_config *config,
+                              void *storage, size_t bytes, void *transaction, size_t capacity)
+{
+    return open_session(s, fd, NULL, SOPHIA_9P_NOFID, config, storage, bytes, transaction, capacity);
+}
+int sophia_ss_open_attached(struct sophia_ss *s, struct sophia_9p_client *wire, uint32_t root,
+                           const struct sophia_ss_config *config, void *storage, size_t bytes)
+{
+    return sophia_ss_open_attached_staging(s, wire, root, config, storage, bytes, NULL, 0);
+}
+int sophia_ss_open_attached_staging(struct sophia_ss *s, struct sophia_9p_client *wire, uint32_t root,
+                                   const struct sophia_ss_config *config, void *storage, size_t bytes,
+                                   void *transaction, size_t capacity)
+{
+    if (!wire) return SOPHIA_9P_ARGUMENT;
+    return open_session(s, -1, wire, root, config, storage, bytes, transaction, capacity);
 }
 int ss_status(const struct sophia_ss *s)
 {
@@ -92,9 +133,8 @@ static int received_custody(const struct sophia_ss *s)
     while (at <= c->event_used && c->event_used - at >= 4) {
         n = (size_t)ss_get(c->event_bytes + at, 4);
         if (n < SOPHIA_SF_HEADER_BYTES || n > c->event_used - at ||
-            sophia_sf_decode(c->event_bytes + at, n, &r) || r.header.epoch != c->epoch ||
-            !sf_session_event_allowed(c, &r) ||
-            r.header.kind < 16 || r.header.kind >= 256 || r.header.sequence <= sequence ||
+            sf_session_event_decode(c, c->event_bytes + at, n, &r) ||
+            r.header.sequence <= sequence ||
             r.header.kind == SOPHIA_SF_NEGOTIATED || r.header.kind == SOPHIA_SF_RESOURCE_STATUS)
             return 0;
         if (r.header.kind == SOPHIA_SF_SUBMITTED)
@@ -115,7 +155,8 @@ static void finish(struct sophia_ss *s, enum sophia_ss_state state)
     if (s->flight) {
         if (sophia_sf_client_submission(&s->files, &id, &stage) || id != s->flight_id)
             stage = SOPHIA_SF_SUBMISSION_ISSUED;
-        if (stage == SOPHIA_SF_SUBMISSION_ISSUED && received_custody(s))
+        if (s->files.submit_accepted ||
+            ((stage == SOPHIA_SF_SUBMISSION_ISSUED || s->files.pair_failed) && received_custody(s)))
             stage = SOPHIA_SF_SUBMISSION_CUSTODIED;
         if (stage == SOPHIA_SF_SUBMISSION_CUSTODIED)
             outcome = SOPHIA_SS_SUBMITTED;
@@ -135,6 +176,7 @@ static void finish(struct sophia_ss *s, enum sophia_ss_state state)
     s->queue_used = 0;
     s->waiting = 0;
     s->state = state;
+    ss_image_drive(s, s->now_ms);
 }
 static void track(struct sophia_ss *s)
 {
@@ -176,7 +218,7 @@ static int drain(struct sophia_ss *s)
         r = SOPHIA_9P_INVALID;
     while (!r && !sophia_sf_client_event(&s->files, &e) &&
            (e->header.kind == SOPHIA_SF_NEGOTIATED || e->header.kind == SOPHIA_SF_REFUSED ||
-            e->header.kind == SOPHIA_SF_SUBMITTED)) {
+            e->header.kind == SOPHIA_SF_SUBMITTED || ss_image_event(s, e))) {
         if (e->header.kind == SOPHIA_SF_REFUSED) {
             s->refused = 1;
             s->refused_reason = e->value.refused.reason;
@@ -185,6 +227,7 @@ static int drain(struct sophia_ss *s)
         ss_consumed(s, e->header.sequence);
         r = sophia_sf_client_event_consume(&s->files);
     }
+    ss_image_status(s);
     track(s);
     return r;
 }
@@ -220,6 +263,11 @@ int ss_pump(struct sophia_ss *s, size_t budget)
             return settle(s, r);
         if (s->state == SOPHIA_SS_NEGOTIATING && sophia_sf_client_ready(&s->files))
             s->state = SOPHIA_SS_READY;
+        ss_image_drive(s, s->now_ms);
+#if SOPHIA_CONTROL_RING
+        if (s->image && (r = ss_control_drive(s->image, s->now_ms)) != 0)
+            return settle(s, r);
+#endif
         /* A slot freed or an event consumed in this pass needs its next
          * request queued now, so poll reports POLLOUT for it. */
         if (s->last_consumed == consumed &&
@@ -240,6 +288,13 @@ int sophia_ss_dispatch(struct sophia_ss *s, short revents, size_t budget, uint64
     s->now_ms = now_ms;
     if (revents & POLLNVAL)
         return settle(s, SOPHIA_9P_IO);
+#if SOPHIA_CONTROL_RING
+    if (budget && s->files.wire->ring && (revents & (POLLIN | POLLHUP | POLLERR))) {
+        int hint = p9_ring_hint(s->files.wire->ring, s->files.wire->fd);
+        if (hint)
+            return settle(s, hint < 0 ? SOPHIA_9P_INVALID : SOPHIA_9P_CLOSED);
+    }
+#endif
     /* The pass that saw EAGAIN has ended; resume after progress or backoff. */
     if (s->waiting && (s->progress || now_ms >= s->retry_at)) {
         s->waiting = 0;
@@ -247,20 +302,45 @@ int sophia_ss_dispatch(struct sophia_ss *s, short revents, size_t budget, uint64
     }
     return ss_pump(s, budget);
 }
-int sophia_ss_poll_fd(const struct sophia_ss *s) { return s ? s->wire.fd : -1; }
+int sophia_ss_poll_fd(const struct sophia_ss *s) { return s && s->files.wire ? s->files.wire->fd : -1; }
 short sophia_ss_poll_events(const struct sophia_ss *s)
 {
     if (!s || ss_final(s))
         return 0;
-    return (short)(POLLIN | (sophia_9p_wants_write(&s->wire) ? POLLOUT : 0));
+#if SOPHIA_CONTROL_RING
+    if (s->files.wire->ring) {
+        (void)p9_ring_wait(s->files.wire->ring, sophia_9p_wants_write(s->files.wire));
+        return POLLIN;
+    }
+#endif
+    return (short)(POLLIN | (sophia_9p_wants_write(s->files.wire) ? POLLOUT : 0));
 }
 int sophia_ss_timeout(const struct sophia_ss *s, uint64_t now_ms)
 {
-    if (!s || ss_final(s) || !s->waiting)
+    uint64_t at = UINT64_MAX;
+    if (!s || ss_final(s))
         return -1;
-    if (s->progress || now_ms >= s->retry_at)
+#if SOPHIA_CONTROL_RING
+    if (s->files.wire->ring && p9_ring_wait(s->files.wire->ring, sophia_9p_wants_write(s->files.wire)))
         return 0;
-    return s->retry_at - now_ms > INT_MAX ? INT_MAX : (int)(s->retry_at - now_ms);
+    if (ss_control_pending(s->image))
+        at = s->image->control.deadline;
+#endif
+    if (s->waiting) {
+        if (s->progress)
+            return 0;
+        if (s->retry_at < at)
+            at = s->retry_at;
+    }
+    if (!s->waiting
+#if SOPHIA_CONTROL_RING
+        && !ss_control_pending(s->image)
+#endif
+    )
+        return -1;
+    if (now_ms >= at)
+        return 0;
+    return at - now_ms > INT_MAX ? INT_MAX : (int)(at - now_ms);
 }
 enum sophia_ss_state sophia_ss_state(const struct sophia_ss *s)
 {
@@ -301,7 +381,7 @@ int sophia_ss_obligations(const struct sophia_ss *s, struct sophia_ss_obligation
         o->ack_due_ms = s->ack_clock > UINT64_MAX - SOPHIA_SS_ACK_PROGRESS_MS
                             ? UINT64_MAX
                             : s->ack_clock + SOPHIA_SS_ACK_PROGRESS_MS;
-    for (i = 0; i < 7; i++)
+    for (i = 0; i < SOPHIA_SF_FOCUSED_LABELS; i++)
         if (s->holds[i].active)
             o->objects |= (uint8_t)(1u << i);
     o->blocked = o->consumed > o->ack_limit;

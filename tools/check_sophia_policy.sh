@@ -5,20 +5,29 @@ root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 
 # The gate runs itself once under a log, so that every skipped test is counted.
 # This is the one table of what each system may miss: how many skips, and which
-# of the vendored SDK's test programs do not compile there, one to a line with
+# of the vendored SDK's test programs are not built there, one to a line with
 # the reason. Tests decide by probing for what they need, so any difference from
-# the table is a surprise and fails, also when a listed program now compiles.
+# the table is a surprise and fails, also when a listed program is now built.
 if [ "${1:-}" != --counted ]; then
     system=$(uname -s)
     sdk_left_out=
+    linux_fixtures='lock_image_test needs Linux memfd seals
+image_producer_test needs Linux memfd seals
+shell_image_test needs Linux memfd seals
+portal_handoff_test needs Linux memfd seals
+descriptor_kernel_test needs Linux memfd seals
+descriptor_custody_test needs Linux memfd seals
+descriptor_lifecycle_test is built by the SDK on Linux only
+local_transport_test needs the control ring, which is Linux only
+inspection_open_test needs the control ring, which is Linux only'
     case "$system" in
         Linux) expected_skips=0 ;;
         # No PID namespaces: one test in tests/tgraceful_stop.nim.
-        FreeBSD)
+        Darwin | FreeBSD | OpenBSD | NetBSD)
             expected_skips=1
-            sdk_left_out='lock_client_test its F_LOCK is also a name in unistd.h'
+            sdk_left_out=$linux_fixtures
             ;;
-        Darwin | OpenBSD | NetBSD | DragonFly | Redox) expected_skips=1 ;;
+        DragonFly | Redox) expected_skips=1 ;;
         *)
             echo "$0 has no expected skip count for $system" >&2
             exit 1
@@ -83,9 +92,15 @@ else
     (cd "$sdk" && shasum -a 256 -c spec/SHA256SUMS)
 fi
 # Build every SDK test program that compiles here, compare the rest with the
-# table, then run the built ones through the SDK's own check.
-sdk_tests=$(printf 'hagia-list:\n\t@echo $(FILE_TESTS)\n' |
-    "$gnu_make" -s --no-print-directory -C "$sdk" -f GNUmakefile -f - hagia-list)
+# table, then run the built ones through the SDK's own check. The SDK drops some
+# programs itself outside Linux, so what is left out is counted against its Linux
+# list.
+sdk_list() {
+    printf 'hagia-list:\n\t@echo $(FILE_TESTS)\n' |
+        "$gnu_make" -s --no-print-directory -C "$sdk" -f GNUmakefile -f - "$@" hagia-list
+}
+sdk_tests=$(sdk_list)
+sdk_all=$(sdk_list HOST_OS=Linux)
 sdk_programs=
 for name in $sdk_tests; do
     sdk_programs="$sdk_programs $build_dir/c-sdk/$name"
@@ -93,7 +108,7 @@ done
 "$gnu_make" -k -C "$sdk" -j"$jobs" BUILD="$build_dir/c-sdk" $sdk_programs || true
 built=
 left_out=
-for name in $sdk_tests; do
+for name in $sdk_all; do
     if [ -x "$build_dir/c-sdk/$name" ]; then
         built="$built $name"
     else
@@ -128,7 +143,8 @@ if [ -n "$sdk_surprise" ]; then
     echo "No SDK or Hagia test ran. docs/environment.md lists what the SDK needs." >&2
     exit 1
 fi
-"$gnu_make" -C "$sdk" BUILD="$build_dir/c-sdk" FILE_TESTS="${built# }" check-files
+"$gnu_make" -C "$sdk" BUILD="$build_dir/c-sdk" FILE_TESTS="${built# }" \
+    check-files check-shared-memory
 echo "hagia_sdk_tests run=$(echo $built | wc -w | tr -d ' ') left_out=$(echo $left_out | wc -w | tr -d ' ')"
 nim c -r --hints:off --path:src --nimcache:"$build_dir/nimcache" \
     -o:"$build_dir/tdesktop-sdk" tests/tdesktop_sdk.nim

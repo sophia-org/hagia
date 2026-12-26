@@ -1,10 +1,21 @@
 #include "internal.h"
+#include "../shell_files/session_internal.h"
 
 int sophia_ss_event(struct sophia_ss *s, const struct sophia_sf_record **out)
 {
+    int r;
     if (!s || !out)
         return SOPHIA_9P_ARGUMENT;
-    return sophia_sf_client_event(&s->files, out);
+    /* After an end the journal is lost to the image producer; its events
+     * left in the buffer are dropped, never shown as records. */
+    while (!(r = sophia_sf_client_event(&s->files, out)) && s->image &&
+           sf_session_image_kind((*out)->header.kind)) {
+        ss_consumed(s, (*out)->header.sequence);
+        r = sophia_sf_client_event_consume(&s->files);
+        if (r && r != s->files.terminal)
+            return r;
+    }
+    return r;
 }
 /* ObjectPublished becomes an ack obligation for its kind when consumed. A
  * newer announcement of that kind replaces the object owed but keeps the
@@ -25,7 +36,7 @@ int sophia_ss_consume(struct sophia_ss *s)
     before = s->last_consumed;
     if (e->header.kind == SOPHIA_SF_OBJECT_PUBLISHED &&
         e->value.object_published.object_kind >= SOPHIA_SF_LIMITS &&
-        e->value.object_published.object_kind <= SOPHIA_SF_SHORTCUTS) {
+        e->value.object_published.object_kind <= SOPHIA_SF_FOCUSED_LABELS) {
         const struct sophia_sf_object_published *v = &e->value.object_published;
         struct sophia_ss_hold *h = &s->holds[v->object_kind - 1];
         const struct sophia_ss_hold *seen = &s->seen[v->object_kind - 1];
@@ -51,7 +62,7 @@ uint64_t sophia_ss_ack_limit(const struct sophia_ss *s)
     if (!s)
         return 0;
     limit = s->last_consumed;
-    for (i = 0; i < 7; i++)
+    for (i = 0; i < SOPHIA_SF_FOCUSED_LABELS; i++)
         if (s->holds[i].active && s->holds[i].before < limit)
             limit = s->holds[i].before;
     return limit;
@@ -100,6 +111,8 @@ static uint64_t generation_of(const struct sophia_sf_record *o)
         return o->value.tabs.generation;
     case SOPHIA_SF_SHORTCUTS:
         return o->value.shortcuts.generation;
+    case SOPHIA_SF_FOCUSED_LABELS:
+        return o->value.focused_labels.generation;
     default:
         return o->value.indicators.generation;
     }
@@ -133,4 +146,24 @@ int sophia_ss_object_result(struct sophia_ss *s, const struct sophia_sf_record *
         h->active = 0;
     *out = o;
     return 0;
+}
+int sophia_ss_request_status(struct sophia_ss *s)
+{
+    int r;
+    if (!s)
+        return SOPHIA_9P_ARGUMENT;
+    if (ss_final(s))
+        return ss_status(s);
+    if (s->state != SOPHIA_SS_READY)
+        return SOPHIA_9P_BUSY;
+    r = sophia_sf_client_request_status(&s->files);
+    return r ? r : ss_pump(s, 0);
+}
+int sophia_ss_take_status(struct sophia_ss *s, struct sophia_sf_status *out)
+{
+    if (!s || !out)
+        return SOPHIA_9P_ARGUMENT;
+    if (ss_final(s))
+        return ss_status(s);
+    return sophia_sf_client_take_status(&s->files, out);
 }

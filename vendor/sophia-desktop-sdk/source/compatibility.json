@@ -1,14 +1,15 @@
 {
   "schema": 1,
   "sdk": "sophia-desktop-sdk-c",
-  "version": "0.9.0",
-  "release": true,
+  "version": "0.10.0-dev",
+  "release": false,
   "dialect": "9P2000.L",
   "shell_file_api": 1,
   "shell_file_profiles": {
     "bar": { "maximum_revision": 6, "capabilities": "negotiated" },
     "native_launcher": { "revision": 7, "required_capabilities": "0x9a0" },
-    "persistent_catalog": { "revision": 8, "required_capabilities": "0x11a2" }
+    "persistent_catalog": { "revision": 8, "required_capabilities": "0x11a2" },
+    "owned_ring_image": { "revision": 10, "required_capabilities": "0x8080", "source_kind": 4 }
   },
   "ipc_compatibility": "removed",
   "wm_files": true,
@@ -17,7 +18,7 @@
   "output_file_api": 1,
   "lock_files": false,
   "lock_file_api": 1,
-  "admin_files": false,
+  "admin_files": true,
   "tested_platforms": ["linux"],
   "next_qualification_target": "freebsd",
   "contract_digests": "spec/SHA256SUMS",

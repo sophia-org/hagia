@@ -39,7 +39,7 @@ proc corpusLines(path: string): seq[string] =
 
 proc checkRecords(path: string) =
   let lines = path.corpusLines()
-  check lines.len == 23
+  check lines.len == 24
   for line in lines:
     let fields = line.split('|')
     check fields.len == 2
@@ -197,6 +197,15 @@ proc checkRecords(path: string) =
       check le(0, 8) == 5
       check le(8, 4) == 150
       check le(12, 4) == 0
+    of "projection_indicator_step":
+      # output, indicator, previous and next action, each u64 little endian.
+      # Hagia does not request this capability and never sends the row.
+      check bytes.len == 32
+      for index, expected in [1'u64, 7, 0, 5]:
+        var value = 0'u64
+        for at in countdown(index * 8 + 7, index * 8):
+          value = (value shl 8) or uint64(bytes[at])
+        check value == expected
     else:
       check false
 

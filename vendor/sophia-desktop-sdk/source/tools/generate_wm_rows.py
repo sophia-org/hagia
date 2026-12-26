@@ -9,7 +9,7 @@ SCHEMA = "spec/sophia-wm-files-v1.kdl"
 HEADER = "src/sophia_wm_records.h"
 SOURCE = "src/wm_files/rows.c"
 ORDINARY_ROWS = 8
-EXTENSION_ROWS = 15
+EXTENSION_ROWS = 16
 EXTENSION_FLOOR = 0xFF00
 HEADER_PROPS = ("interface-major", "interface-revision", "max-outputs",
                 "max-surfaces", "max-bindings")
@@ -106,7 +106,7 @@ def parse_field(node, record):
     if node.name != "field":
         raise SchemaError(f"line {node.line}: unknown child `{node.name}` in `{record}`")
     key, typ = node.arg(), node.prop("type", str)
-    unknown = set(node.props) - {"type", "count", "reserved", "sample"}
+    unknown = set(node.props) - {"type", "count", "reserved", "sample", "offset"}
     if unknown or node.children is not None:
         raise SchemaError(f"line {node.line}: field `{key}` has unsupported shape")
     if node.props.get("reserved", True) is not True:
@@ -145,6 +145,11 @@ def parse_record(node, extension):
             or not 0 < kind <= 0xFFFF or (kind >= EXTENSION_FLOOR) != extension:
         raise SchemaError(f"line {node.line}: record `{name}` has invalid transfer, kind or max")
     fields = tuple(parse_field(child, name) for child in node.children)
+    offset = 0
+    for child, (_, _, width, count, _, _) in zip(node.children, fields):
+        if child.prop("offset", int) != offset:
+            raise SchemaError(f"line {child.line}: expected offset {offset} in {name}")
+        offset += width * count
     if len({field[0] for field in fields}) != len(fields):
         raise SchemaError(f"line {node.line}: record `{name}` repeats a field")
     return (name, transfer, kind, gate, maximum, fields)
@@ -276,6 +281,8 @@ def render(rows):
             cap_expr += " | SOPHIA_WF_CAP_ACTIONS | SOPHIA_WF_CAP_SURFACE_INSTANCES"
         if cap == "ACTION_LIFECYCLE":
             cap_expr += " | SOPHIA_WF_CAP_ACTIONS | SOPHIA_WF_CAP_CONFIGURATION"
+        if cap == "INDICATOR_STEPS":
+            cap_expr += " | SOPHIA_WF_CAP_ACTIONS | SOPHIA_WF_CAP_INDICATORS | SOPHIA_WF_CAP_OUTPUT_ACTIONS"
         cond = f"family == {row_family(name, family)} && kind == {kind}u"
         if name == "snapshot_action":
             cond = f"(family == SOPHIA_WF_SNAPSHOT || family == SOPHIA_WF_CONFIGURATION) && kind == {kind}u"

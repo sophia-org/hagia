@@ -231,6 +231,75 @@ static void snapshot_and_cause(struct wm_rig *r,
 static void snapshot_and_cycle(struct wm_rig *r) {
   snapshot_and_value(r, 0, NULL, 0);
 }
+static void status_shares_the_fetch_slot_without_consuming_a_cycle(void) {
+  struct wm_rig *r = wr_new();
+  struct sophia_ws_status result;
+  struct sophia_ws_obligations o;
+  const struct sophia_wf_record *snapshot;
+  unsigned i;
+  wr_ready(r);
+  for (i = 0; i < 18; ++i) {
+    assert(!sophia_ws_request_status(r->session, r->now + 500));
+    steps(r, 5);
+    assert(!sophia_ws_take_status(r->session, &result) && !result.available);
+  }
+  snapshot_and_cycle(r);
+  steps(r, 4);
+  r->peer.status = "sophia-wm-status version=1 epoch=41 ceiling=8388607 "
+                   "selected=8388607 journal_records=1 journal_bytes=88\n";
+  assert(!sophia_ws_request_status(r->session, r->now + 500));
+  assert(!sophia_ws_timeout(r->session, r->now));
+  assert(sophia_ws_take_status(r->session, &result) == SOPHIA_9P_AGAIN);
+  assert(sophia_ws_snapshot(r->session, r->now + 500) == SOPHIA_9P_BUSY);
+  steps(r, 80);
+  assert(!sophia_ws_obligations(r->session, &o));
+  assert(o.event_pending && !o.snapshot_pending && !o.snapshot_ready);
+  assert(sophia_ws_snapshot_result(r->session, &snapshot) == SOPHIA_9P_AGAIN);
+  assert(sophia_ws_snapshot_release(r->session) == SOPHIA_9P_ARGUMENT);
+  assert(sophia_ws_request_status(r->session, r->now + 500) == SOPHIA_9P_BUSY);
+  assert(!sophia_ws_take_status(r->session, &result));
+  assert(result.available && result.epoch == WP_EPOCH &&
+         result.capability_ceiling == WP_CAPS && result.selected_capabilities == WP_CAPS &&
+         result.journal_records == 1 && result.journal_bytes == 88);
+  assert(r->peer.status_clunks == 1 && r->peer.acked == 2);
+  assert(sophia_ws_take_status(r->session, &result) == SOPHIA_9P_AGAIN);
+  assert(!sophia_ws_snapshot(r->session, r->now + 500));
+  assert(sophia_ws_request_status(r->session, r->now + 500) == SOPHIA_9P_BUSY);
+  steps(r, 12);
+  assert(!sophia_ws_snapshot_result(r->session, &snapshot));
+  assert(!sophia_ws_snapshot_release(r->session));
+  wr_drop(r);
+}
+
+static void status_rejects_mismatches_and_bad_counts(void) {
+#define LINE "sophia-wm-status version=1 epoch=41 ceiling=8388607 selected=8388607 journal_records="
+  static const char *const bad[] = {
+      LINE "01 journal_bytes=40\n", LINE "0 journal_bytes=1\n",
+      LINE "1 journal_bytes=31\n", LINE "65 journal_bytes=9000\n",
+      LINE "1 journal_bytes=1048577\n", LINE "1 journal_bytes=40",
+      LINE "1 journal_bytes=40\nextra", LINE "18446744073709551616 journal_bytes=0\n",
+      LINE "0 journal_bytes=0\n" LINE "0 journal_bytes=0\n"};
+  size_t i;
+  for (i = 0; i < sizeof bad / sizeof *bad + 3; ++i) {
+    struct wm_rig *r = wr_new();
+    struct sophia_ws_status result;
+    char wrong[] = LINE "0 journal_bytes=0\n";
+    wr_ready(r);
+    if (i < 3) {
+      const char *field = i == 0 ? "epoch=" : i == 1 ? "ceiling=" : "selected=";
+      strstr(wrong, field)[strlen(field)] = '1';
+      r->peer.status = wrong;
+    } else
+      r->peer.status = bad[i - 3];
+    assert(!sophia_ws_request_status(r->session, r->now + 500));
+    terminal(r);
+    assert(sophia_ws_state(r->session) == SOPHIA_WS_FAILED);
+    assert(sophia_ws_take_status(r->session, &result) == SOPHIA_9P_INVALID);
+    wr_drop(r);
+  }
+#undef LINE
+}
+
 static void snapshot_is_complete_bound_and_pin_released(void) {
   struct wm_rig *r = wr_new();
   const struct sophia_wf_record *snapshot, *again;
@@ -431,7 +500,7 @@ static void event_lengths_and_sequences_fail_immediately(void) {
 }
 static void ack_faults_and_revocation_keep_custody(void) {
   unsigned which;
-  for (which = 0; which < 4; ++which) {
+  for (which = 0; which < 5; ++which) {
     struct wm_rig *r = wr_new();
     uint64_t ticket;
     wr_ready(r);
@@ -441,8 +510,10 @@ static void ack_faults_and_revocation_keep_custody(void) {
       r->peer.ack_error = 22;
     else if (which == 3)
       r->peer.submit_silent = 1;
+    else if (which == 4)
+      r->peer.ack_error = 116;
     ticket = wr_submit(r, 1);
-    if (which >= 2) {
+    if (which == 2 || which == 3) {
       steps(r, 30);
       r->peer.event_error = 116;
     }
@@ -451,8 +522,98 @@ static void ack_faults_and_revocation_keep_custody(void) {
            (which == 3 ? SOPHIA_WS_UNKNOWN_DISCONNECTED : SOPHIA_WS_SUBMITTED));
     assert(sophia_ws_state(r->session) ==
            (which >= 2 ? SOPHIA_WS_STALE : SOPHIA_WS_FAILED));
+    assert(sophia_ws_remote_error(r->session) ==
+           (which >= 2 ? 116u : which == 1 ? 22u : 0u));
+    sophia_ws_close(r->session);
+    assert(sophia_ws_state(r->session) ==
+           (which >= 2 ? SOPHIA_WS_STALE : SOPHIA_WS_FAILED));
+    assert(wr_custody(r, ticket) ==
+           (which == 3 ? SOPHIA_WS_UNKNOWN_DISCONNECTED : SOPHIA_WS_SUBMITTED));
     wr_drop(r);
   }
+}
+/* Literal API-1 records, independent of the encoder. Outcomes are application
+ * observations, including Disconnected; they do not close the transport. */
+static void profile_commands_and_outcomes_are_ordered(void) {
+  struct wm_rig *r = wr_new();
+  unsigned kind, outcome, i;
+  uint64_t first;
+  wr_ready(r);
+  steps(r, 30);
+  first = r->peer.sequence + 1;
+  for (kind = 18; kind <= 25; ++kind) {
+    if (kind == 22) continue; /* Cycle causes have separate controls. */
+    for (outcome = 1; outcome <= (kind <= 20 ? 1u : kind == 25 ? 3u : 5u); ++outcome) {
+      size_t body = kind <= 20 || kind == 25 ? 48 : kind == 23 ? 32 : 24;
+      uint8_t *b = r->peer.journal + r->peer.journal_size;
+      memset(b, 0, 32 + body);
+      wp_put(b, 32 + body, 4); wp_put(b + 4, 1, 2); wp_put(b + 6, kind, 2);
+      wp_put(b + 8, WP_EPOCH, 8); wp_put(b + 24, ++r->peer.sequence, 8);
+      wp_put(b + 32, 40, 8); wp_put(b + 40, 3, 8);
+      if (kind <= 20) memset(b + 48, 7, 32);
+      else if (kind == 25) {
+        wp_put(b + 48, 1, 8); wp_put(b + 56, 9, 8); wp_put(b + 64, 1, 8);
+        wp_put(b + 72, outcome, 2);
+      } else if (kind == 23) {
+        wp_put(b + 48, 9, 8); wp_put(b + 56, outcome, 2);
+      } else wp_put(b + 48, outcome, 2);
+      r->peer.journal_size += 32 + body;
+    }
+  }
+  for (i = 0; i < 21; ++i) {
+    const struct sophia_wf_record *event, *held;
+    uint16_t actual;
+    steps(r, 10);
+    assert(!sophia_ws_event(r->session, &event));
+    assert(event->header.sequence == first + i && r->peer.acked < first + i);
+    if (i < 3) {
+      assert(event->header.kind == 18 + i);
+      assert(event->value.profile.transaction == 40 && event->value.profile.generation == 3);
+      assert(event->value.profile.digest[0] == 7 && event->value.profile.digest[31] == 7);
+    } else {
+      assert(event->header.kind == (i < 8 ? 21 : i < 13 ? 23 : i < 18 ? 24 : 25));
+      if (i < 8) actual = event->value.configuration_outcome.outcome;
+      else if (i < 13) actual = event->value.projection_outcome.outcome;
+      else if (i < 18) actual = event->value.session_operation_outcome.outcome;
+      else actual = event->value.presentation_receipt.outcome;
+      assert(actual == (i < 18 ? (i - 3) % 5 + 1 : i - 17));
+    }
+    steps(r, 2);
+    assert(!sophia_ws_event(r->session, &held) && held == event);
+    assert(!sophia_ws_consume(r->session));
+  }
+  steps(r, 20);
+  assert(r->peer.acked == first + 20);
+  assert(sophia_ws_state(r->session) == SOPHIA_WS_READY);
+  wr_drop(r);
+}
+static void profile_completions_preserve_echo_and_domain_allocator(void) {
+  struct wm_rig *r = wr_new();
+  unsigned kind, outcome;
+  uint64_t ticket, domain;
+  wr_ready(r);
+  steps(r, 30);
+  for (kind = 257; kind <= 259; ++kind) {
+    for (outcome = 1; outcome <= 3; ++outcome) {
+      struct sophia_wf_record candidate = {0};
+      candidate.header.kind = (uint16_t)kind;
+      candidate.value.profile.transaction = 40;
+      candidate.value.profile.generation = 3;
+      memset(candidate.value.profile.digest, 7, 32);
+      candidate.value.profile.outcome = (uint16_t)outcome;
+      assert(!sophia_ws_submit(r->session, &candidate, r->now + 10000, &ticket));
+      steps(r, 30);
+      assert(wr_custody(r, ticket) == SOPHIA_WS_SUBMITTED);
+      assert(r->peer.tx_size == 88 && wp_get(r->peer.tx + 6, 2) == kind);
+      assert(wp_get(r->peer.tx + 32, 8) == 40 && wp_get(r->peer.tx + 40, 8) == 3);
+      assert(!memcmp(r->peer.tx + 48, candidate.value.profile.digest, 32));
+      assert(wp_get(r->peer.tx + 80, 2) == outcome && !wp_get(r->peer.tx + 82, 6));
+      assert(sophia_ws_state(r->session) == SOPHIA_WS_READY);
+    }
+  }
+  assert(!sophia_ws_next_transaction(r->session, &domain) && domain == 1);
+  assert(r->peer.submits == 10 && r->peer.acked == 11);
+  wr_drop(r);
 }
 static void snapshot_retry_is_paced_and_truncation_refuses(void) {
   struct wm_rig *r = wr_new();
@@ -627,6 +788,34 @@ static void chord_negotiation_requires_the_whole_lifecycle(void) {
     wr_drop(r);
   }
 }
+/* indicator_steps needs actions, indicators and output_actions. Each missing
+ * one is accepted without indicator_steps, so only that rule can refuse it. */
+static void indicator_steps_negotiation_requires_its_dependencies(void) {
+  const uint64_t needs[] = {0, SOPHIA_WF_CAP_ACTIONS, SOPHIA_WF_CAP_INDICATORS,
+                            SOPHIA_WF_CAP_OUTPUT_ACTIONS};
+  const uint64_t steps = SOPHIA_WF_CAP_INDICATOR_STEPS;
+  const uint64_t all = needs[1] | needs[2] | needs[3] | steps;
+  /* These two need actions themselves. */
+  const uint64_t required = WP_CAPS & ~(all | SOPHIA_WF_CAP_ACTION_LIFECYCLE |
+                                        SOPHIA_WF_CAP_CHORD_ACTIONS);
+  unsigned i, with_steps;
+  for (i = 0; i < 4; ++i)
+    for (with_steps = 0; with_steps < 2; ++with_steps) {
+      struct wm_rig *r = wr_new_offer(required, all);
+      wp_put(r->peer.limits + 32, WP_CAPS | steps, 8);
+      r->peer.selected = (required | all) & ~needs[i];
+      if (!with_steps)
+        r->peer.selected &= ~steps;
+      if (!i || !with_steps) {
+        wr_ready(r);
+        assert(sophia_ws_capabilities(r->session) == r->peer.selected);
+      } else {
+        terminal(r);
+        assert(sophia_ws_state(r->session) == SOPHIA_WS_FAILED);
+      }
+      wr_drop(r);
+    }
+}
 /* held_capture needs surface_instances and presentation_actions, which in turn
  * needs surface_instances: every combination of the three is checked. */
 static void held_capture_negotiation_requires_presentation_actions(void) {
@@ -751,6 +940,8 @@ int main(void) {
     RUN(invalid_events_stop_custody_scan);
     RUN(short_submit_and_final_read_preserve_observed_custody);
     RUN(snapshot_is_complete_bound_and_pin_released);
+    RUN(status_shares_the_fetch_slot_without_consuming_a_cycle);
+    RUN(status_rejects_mismatches_and_bad_counts);
     RUN(mismatched_snapshot_refuses);
     RUN(idle_partial_and_clock_deadlines);
     RUN(complete_held_event_outlives_assembly_deadline);
@@ -761,6 +952,8 @@ int main(void) {
     RUN(impossible_offer_refuses_before_submission);
     RUN(event_lengths_and_sequences_fail_immediately);
     RUN(ack_faults_and_revocation_keep_custody);
+    RUN(profile_commands_and_outcomes_are_ordered);
+    RUN(profile_completions_preserve_echo_and_domain_allocator);
     RUN(snapshot_retry_is_paced_and_truncation_refuses);
     RUN(full_retained_journal_still_observes_submitted);
     RUN(presentation_receipt_requires_negotiated_capability);
@@ -769,6 +962,7 @@ int main(void) {
     RUN(chord_negotiation_requires_the_whole_lifecycle);
     RUN(chord_action_requires_its_own_capability);
     RUN(held_capture_negotiation_requires_presentation_actions);
+    RUN(indicator_steps_negotiation_requires_its_dependencies);
   }
 #undef RUN
   puts("wm_session_test: scripted 9P custody, snapshot and deadline controls "

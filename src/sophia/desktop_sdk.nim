@@ -10,6 +10,8 @@ const sdkSource =
 {.compile: sdkSource / "nine_p/client.c".}
 {.compile: sdkSource / "nine_p/replies.c".}
 {.compile: sdkSource / "nine_p/requests.c".}
+
+{.compile: sdkSource / "nine_p/ring.c".}
 {.compile: sdkSource / "wm_files/bodies.c".}
 {.compile: sdkSource / "wm_files/records.c".}
 {.compile: sdkSource / "wm_files/rows.c".}

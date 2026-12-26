@@ -625,3 +625,13 @@ before profile admission. The restored join and full contributor scripts pass.
 This is not occupied recovery, changed-profile or installed-session acceptance.
 The [authentication investigation](notes/investigations/cy81sff5-hagia-authenticates-its-wm-root-through-the-provisioned-launch-relay.md)
 records exact evidence and the remaining h006 boundaries.
+
+### C SDK 331c4aa5a, for the BSDs and macOS
+
+The C SDK pin is now `331c4aa5a4bec4f17d2890932aff62fe652289e8`. Its library and
+81 of its 90 test programs build on macOS, FreeBSD, NetBSD and OpenBSD, so the
+policy gate can run Hagia's tests there; the other nine need Linux. Hagia
+compiles one more SDK file, `nine_p/ring.c`, and does not use the ring. The WM
+endpoint line and handshake are unchanged. The SDK adds an optional status file and
+indicator step rows; Hagia requests neither. No run against a real Sophia was
+made for this move.

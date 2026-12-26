@@ -99,6 +99,13 @@ transaction, epoch, generation and digest. The existing profile handoff reducer
 owns this pairing and its terminal outcome; a codec-valid completion alone
 cannot activate a profile.
 
+When Limits sets `profile_required`, its capability ceiling must include
+`profile_activation` (bit 9). The [complete example records](../protocol/golden/sophia-wm-files-v1.records)
+give bytes for Limits, Negotiate, submit, Negotiated and ack. Each line
+names an independent codec example. The candidate and submit agree on
+epoch 3, submission 101 and length 48. The ack covers sequence 203.
+Row field offsets start at zero in each row, including extension rows.
+
 API-1 Limits publishes fixed file custody bounds. Role maxima remain the
 compile-time record contract: 16 outputs, 1024 surfaces/placements and 256
 actions or presentation bindings. The remaining per-kind maxima and row layouts
@@ -137,6 +144,7 @@ mutations refuse; `Tread` on the root remains `EISDIR`.
 | `transaction` | read/write | One bounded candidate buffer owned by its open fid |
 | `submit` | write | Explicit submission of that buffer's epoch, submission ID and exact length |
 | `ack` | write | Acknowledgement of a complete event sequence number |
+| `status` | read | Immutable text snapshot of this attachment's capabilities and retained event counts |
 
 Opening `snapshot` with no complete snapshot available returns `EAGAIN`.
 The API line includes its final newline. Clients requiring this release refuse
@@ -147,15 +155,42 @@ Repeated opens of other files share the same attach-owned bounds. `getattr`
 reports the pinned snapshot length and qid, not a later scene's length. Reads
 beyond its end return EOF. Closing a snapshot releases only that pin.
 
-An event announces the snapshot's epoch, scene generation and object identity.
+A Cycle announces the snapshot's epoch, transaction and scene generation.
 The adapter retains that scene until the matching cycle settles, so a reader
 cannot accidentally open a later scene while handling the earlier request.
 If an old snapshot fid remains open, it continues to expose its old bytes and
 identity. A new snapshot open returns `EBUSY` until that fid is clunked; it
 never aliases the old pin to the new scene. At most the current scene and one
 older pinned scene coexist, each bounded to 1 MiB. The client checks the opened
-object identity against the event before consuming it.
+snapshot's values against the Cycle before consuming it.
 Opening/reading files never creates windows, scenes or transactions.
+
+### Status
+
+An admitted WM can open `status` before or after negotiation. It is the
+last directory entry. Older servers may return `ENOENT` on walk. The
+`api` line and binary files are unchanged. Do not attach a second client
+for monitoring. A separately admitted [observer](sophia-wm-inspection.md)
+uses its own export.
+
+Each open pins one ASCII line of at most 160 bytes, including the final LF.
+Fields have exactly this order and one space between them.
+
+```text
+sophia-wm-status version=1 epoch=9 ceiling=3 selected=none journal_records=0 journal_bytes=0
+```
+
+Numbers are unsigned decimal without leading zeros. `epoch` is the nonzero
+connection epoch. `ceiling` is the capability mask from Limits. `selected`
+is `none` until binding, then the selected mask, which may be zero. All
+three numbers fit in u64. Selection says nothing about profile activation.
+`journal_records` and `journal_bytes` count unacknowledged events and their
+complete encoded bytes, including headers. The journal limits apply.
+
+Reopen to refresh. The unopened file reports size zero. An open fid reports
+the pinned length and reads return EOF at or past it. Reading neither
+consumes an event nor pins the scene or journal. Revocation fences open
+status fids in the same way as other WM files.
 
 ## Candidate assembly and submission
 
@@ -547,3 +582,192 @@ evidence names the independent 9P assignment. Simulated completion, direct
 sockets and physical acceptance are distinct. Compare identical workloads
 before claiming a performance gain; source retirement alone makes no latency
 or physical acceptance claim.
+
+## Writing a client from these files
+
+This section collects what a WM needs to go from launch to a committed
+projection. [`sophia_wm.py`](../examples/window-manager/sophia_wm.py) follows it
+in Python without an SDK, except for step 2. Launch authentication is mandatory,
+so that example runs only in a test harness and cannot serve a real session. The
+sections above own the rules; the [KDL](../protocol/sophia-wm-files-v1.kdl) owns
+the record layouts.
+
+### Start-up order
+
+1. `SOPHIA_WM_9P_SOCKET` holds the filesystem path of a Unix stream socket.
+   Connect to it and negotiate `9P2000.L`.
+2. Complete [launch authentication](factotum-launch-authentication.md) and
+   attach with that afid, `uname=wm`, `aname=spatial-policy` and a numeric user
+   of `0xffffffff`. Session refuses an attach without it.
+3. Read `api` and `limits`. Open `events`, `submit` and `ack`, and keep them
+   open. `submit` and `ack` take each new record at offset zero.
+4. Submit Negotiate. Wait for Negotiated.
+5. When Limits has `profile_required` set, as it is in every normal session,
+   answer ProfilePrepare with ProfilePrepared, then ProfileActivate with
+   ProfileActive. The staged file named by `SOPHIA_WM_POLICY_CANDIDATE` begins
+   with `schema 1`, then `profile-generation` as a decimal number and
+   `profile-digest` as 64 quoted hexadecimal digits. Compare both with the
+   command before accepting, and answer a mismatch with RejectedIdentity or
+   close the connection. Do not compute the digest: it covers the whole
+   desktop profile, not this file.
+   ProfileRollback can also arrive during these steps. Answer it with
+   ProfileRolledBack.
+6. Submit one Configuration. Session sends no Cycle before it commits. A
+   ConfigurationOutcome other than Committed ends the connection.
+7. Wait for a Cycle. Open `snapshot`, answer with a Projection and wait for the
+   ProjectionOutcome. Repeat.
+
+Each candidate uses a fresh open of `transaction`. Opening it returns `EBUSY`
+until the previous candidate's Submitted event is acknowledged. Submitted
+always precedes the semantic outcome of the same candidate. Session sends one
+Cycle at a time and settles it before the next. With `surface_instances`
+selected, PresentationReceipt events can arrive between those steps.
+
+Session waits 12 seconds for each expected answer: Negotiate, each profile
+reply, Configuration, Projection, and the SessionOperation that follows an
+outcome with `expect_session_operation`. The limit is fixed when Session starts
+waiting. Reads, acknowledgements and retries after `EAGAIN` do not extend it.
+Missing it closes the connection. It does not produce a TimedOut outcome, which reports that applications did not
+settle an accepted projection in time.
+
+### Identities to send
+
+| Field | Value |
+| --- | --- |
+| `transaction` in Configuration, Projection and SessionOperation | The client's own increasing number, from one sequence shared by all three |
+| Configuration `generation` | The client's own nonzero number. It is unrelated to the profile generation and may start at 1. |
+| Projection `request_id`, `base_generation` | The Cycle's `request_id` and `scene_generation` |
+| Dirty `policy_generation` | Higher than the last one Session accepted. It starts at 1, so the first Dirty uses 2 or more. Cycles repeat the accepted value. |
+
+A Cycle's `snapshot_transaction` and `scene_generation` must equal those in the
+opened snapshot. Its `request_transaction` is Session's own correlation number.
+A client does not send it back.
+
+### Capabilities
+
+Request only what the client uses. Session refuses a candidate with `EACCES`
+if it needs a capability that was not selected.
+
+| Use | Required capability |
+| --- | --- |
+| Configuration | `configuration` |
+| A focus ring or frame in a Configuration | `chrome` |
+| Profile steps | `profile_activation` |
+| Action rows | `actions` |
+| Dirty | `policy_dirty` |
+| SessionOperation | `session_operations` |
+| SceneChanged and Focus causes | none |
+| Action cause | `actions` |
+| PointerFocus cause | `pointer_focus` |
+| Interaction cause | `pointer_interactions` |
+| OutputAction cause | `actions`, `output_actions` |
+| PresentationAction cause | `actions`, `surface_instances`, `presentation_actions` |
+| ActionLifecycle cause | `actions`, `configuration`, `action_lifecycle` |
+| ChordAction cause | the three above and `chord_actions` |
+| Indicator step rows | `actions`, `indicators`, `output_actions`, `indicator_steps` |
+
+Other row sections name theirs in the KDL's `gate`. The indicator and output
+status rows need `indicators`. `multi_output` gates nothing: a client that does
+not request it still receives every output.
+
+### Configuration contents
+
+A Configuration may have no sections. Its catalog uses the SnapshotAction row,
+and its lifecycle requests use ConfigurationActionLifecycle. In `style_bits`,
+bit 0 enables the focus ring and bit 1 the frame. An enabled style has a width
+of 1 to 64; a disabled one has width 0.
+
+### Row values
+
+| Field | Values |
+| --- | --- |
+| Surface `kind` | 1 toplevel, 2 dialog, 3 utility, 4 popup, 5 unknown |
+| `capability_bits` | bit 0 movable, 1 resizable, 2 focusable, 3 closable, 4 fullscreen |
+| `request_state_bits`, `current_state_bits`, `presentation_bits` | bit 0 fullscreen, 1 maximized, 2 minimized. Zero is the ordinary state. |
+| `transform` | 1 identity, the only value |
+| Interaction `phase` | 1 begin, 2 update, 3 end, 4 cancel |
+| Interaction `kind` | 1 move, 2 resize, 3 drag, 4 scroll |
+| Interaction `axis` | 0 none, 1 horizontal, 2 vertical |
+| Indicator `state_bits` | bit 0 active, 1 urgent, 2 occupied, 3 visible elsewhere |
+| Output status `focus_bits` | bit 0 has a focused surface |
+
+Zero means absent for `current_output`, and `(0, 0)` means absent for a focus
+or transient surface pair. A zero pair of sizes means no such constraint, crop
+or size request. In a PresentationAction, `target_id` and `target_generation`
+are both zero or both nonzero.
+
+### Indicator steps
+
+`ProjectionIndicatorStep` (kind 65295, capability bit 27) says which action one
+wheel step over an indicator runs. Sophia never works out an order from slots,
+state bits or labels: without a row, a step over that indicator does nothing.
+Session selects `indicator_steps` only with `actions`, `indicators` and
+`output_actions`.
+
+- `output` and `indicator` name an indicator in the same Projection. There is at
+  most one row for each.
+- `previous_action` and `next_action` are the actions for the two directions. 0
+  means no step that way. A row with both 0 is invalid.
+- Each nonzero action must be the `action` of an indicator on the same output in
+  the same Projection.
+
+Session refuses a Projection that breaks a rule as it does for indicator rows.
+The rows are committed with the indicators and replace every step row of each
+output the Cycle names. They are cleared when the indicators are. An accepted
+step arrives as an ordinary OutputAction cause, one for each accepted request.
+A WM that does not select the capability sends the same bytes as before.
+
+A shell reaches these rows only through its own
+[workspace wheel capability](sophia-shell-files.md#workspace-wheel-normative).
+
+### Placements
+
+A Projection has one ProjectionOutput row for each output the Cycle names, and
+no other. Placement rows carry no output. They follow in the order of the
+output rows, and `placement_count` says how many belong to each. Within an
+output the order is bottom to top.
+
+To move a surface to another output or change the active output, the Cycle must
+name both outputs. If it does not, keep the change private, submit a Dirty that
+names both, and apply it in the Cycle that follows.
+
+Coordinates are global, as are the bounds and work areas in the snapshot. Add
+the output's work-area origin to a local position. `state_generation` repeats
+the value from the snapshot row.
+
+Snapshot surface rows are in ascending ID order. That is neither stacking nor
+age, so a client that needs either must remember it between snapshots. A surface
+that has not been placed yet carries the application's own geometry.
+
+Session adjusts a requested size to the surface's constraints before it
+validates the proposal. The next snapshot shows the committed geometry. A focus
+must name a surface placed on that output that is focusable and not minimized,
+or the projection is invalid.
+
+### Outcomes and the end of a session
+
+The table covers projection outcomes. If Session reports a configuration
+outcome other than `Committed`, it ends the connection.
+
+| Outcome | What follows |
+| --- | --- |
+| Committed | The projection is in force. |
+| RejectedStale, TimedOut | Session sends another Cycle. Wait for it and do not resend. |
+| RejectedInvalid | Discard this proposal and keep the last committed state. Stay connected. Session sends no replacement Cycle for this rejection. Wait for a new cause and do not resend. |
+| Disconnected | Stop. The connection has ended. |
+
+Session can end the epoch at any point, including while an outcome is due.
+A normal logout and a revocation look the same: a waiting read answers
+`ESTALE`, then the socket closes. A client can also see only the close. Neither
+one says what happened to an unanswered submission.
+
+### Submission errors
+
+| Error | Meaning | Next step |
+| --- | --- | --- |
+| `EAGAIN` | Session is not ready for this kind of candidate, or the journal is full. Nothing transferred. | Handle pending events, back off and retry the same record. |
+| `EALREADY` | The submission ID or domain transaction was already used. | Do not resend. |
+| `EBUSY` | A different candidate is still unacknowledged. | Acknowledge its Submitted event. |
+| `EACCES` | The candidate needs an unselected capability. | Fix the client. |
+| `EINVAL` | The record is malformed, or its ID or length differs from the submit record. | Fix the client. |
+| `ESTALE` | Wrong epoch, expired staging or a revoked connection. | The error does not say which. If the client's own 12-second assembly limit has passed, open `transaction` again. Otherwise stop. |

@@ -1,4 +1,5 @@
 #include "session_internal.h"
+#include "../shell_session/control.h"
 
 static const char *const names[] = {"events", "transaction", "submit", "ack"};
 int sophia_sf_client_init(struct sophia_sf_client *c, struct sophia_9p_client *wire,
@@ -28,23 +29,60 @@ static int external_buffer(const struct sophia_sf_client *c, const struct sophia
                    disjoint(p, n, wire->storage,
                             sophia_9p_storage_bytes(wire->offered, wire->capacity))));
 }
-int sophia_sf_client_init_buffers(struct sophia_sf_client *c, struct sophia_9p_client *wire,
+int sf_session_attached_wire(const struct sophia_9p_client *wire, uint32_t root, uint16_t fids)
+{
+    size_t i;
+    if (!wire || wire->terminal || wire->phase != 2 || wire->capacity < 8 ||
+        wire->capacity > SOPHIA_9P_REQUESTS || wire->fid_limit < fids ||
+        wire->fid_count != 1 || wire->fids[0] != root || root == SOPHIA_9P_NOFID ||
+        wire->rx_used || !wire->storage ||
+        !sophia_9p_storage_bytes(wire->offered, wire->capacity))
+        return 0;
+    for (i = 0; i < 2u * wire->capacity; ++i)
+        if (wire->slots[i].state) return 0;
+    return 1;
+}
+static int initialize(struct sophia_sf_client *c, struct sophia_9p_client *wire,
                                   struct sophia_sf_negotiate offer, enum sophia_sf_profile profile,
-                                  const struct sophia_sf_buffers *buffers)
+                                  const struct sophia_sf_buffers *buffers, int attached, uint32_t root)
 {
     const struct sophia_sf_buffers v = buffers ? *buffers : (struct sophia_sf_buffers){0};
-    if (!c || !wire || wire->phase || !offer.minimum_revision ||
+    if (!c || !wire || (attached ? !sf_session_attached_wire(wire, root, 8) : wire->phase != 0) || !offer.minimum_revision ||
         offer.minimum_revision > offer.maximum_revision || wire->capacity < 8 ||
-        profile < SOPHIA_SF_BAR || profile > SOPHIA_SF_DESCRIPTOR ||
+        profile < SOPHIA_SF_BAR || profile > SOPHIA_SF_EDGE ||
         !external_buffer(c, wire, v.objects, v.object_capacity, 296) ||
         !external_buffer(c, wire, v.transaction, v.transaction_capacity, 8192) ||
-        !disjoint(v.objects, v.object_capacity, v.transaction, v.transaction_capacity))
+        !disjoint(v.objects, v.object_capacity, v.transaction, v.transaction_capacity) ||
+        !disjoint(c, sizeof(*c), wire, sizeof(*wire)) ||
+        !disjoint(c, sizeof(*c), wire->storage, sophia_9p_storage_bytes(wire->offered, wire->capacity)))
         return SOPHIA_9P_ARGUMENT;
     if (profile == SOPHIA_SF_DESCRIPTOR && !sf_descriptor_offer(&offer))
+        return SOPHIA_9P_ARGUMENT;
+    /* The edge mask belongs to the edge profile alone. */
+    if (profile != SOPHIA_SF_EDGE && offer.required_capabilities == SOPHIA_SF_EDGE_CAPABILITIES)
+        return SOPHIA_9P_ARGUMENT;
+    if (profile == SOPHIA_SF_EDGE &&
+        (offer.minimum_revision != SOPHIA_SF_REVISION_OWNED_RING ||
+         offer.maximum_revision != SOPHIA_SF_REVISION_OWNED_RING ||
+         offer.required_capabilities != SOPHIA_SF_EDGE_CAPABILITIES))
         return SOPHIA_9P_ARGUMENT;
     if (profile == SOPHIA_SF_LAUNCHER || profile == SOPHIA_SF_DOCK) {
         unsigned revision = profile == SOPHIA_SF_LAUNCHER ? 7 : 8;
         uint64_t mask = profile == SOPHIA_SF_LAUNCHER ? 0x9a0 : 0x11a2;
+        /* Image profiles: r9 sealed or r10 owned ring, never both. */
+        if (offer.required_capabilities & SOPHIA_SF_CAP_SEALED_IMAGE) {
+            revision = 9;
+            mask |= SOPHIA_SF_CAP_SEALED_IMAGE;
+        } else if (offer.required_capabilities & SOPHIA_SF_CAP_OWNED_RING) {
+            revision = offer.required_capabilities & SOPHIA_SFT_CAPABILITY ? 13 : 10;
+            mask |= SOPHIA_SF_CAP_OWNED_RING | (offer.required_capabilities &
+                (SOPHIA_SFT_CAPABILITY | SOPHIA_SFT_TERMINAL_ONLY_CAPABILITY |
+                 SOPHIA_SFT_LEAN_CAPABILITY));
+            /* The r10 DMA-BUF opt-in is part of the exact native mask
+             * only when the caller requested it. */
+            if (offer.required_capabilities & SOPHIA_SF_CAP_DMABUF_IMAGE)
+                mask |= SOPHIA_SF_CAP_DMABUF_IMAGE;
+        }
         if (offer.minimum_revision > revision || offer.maximum_revision < revision ||
             offer.required_capabilities != mask)
             return SOPHIA_9P_ARGUMENT;
@@ -58,8 +96,25 @@ int sophia_sf_client_init_buffers(struct sophia_sf_client *c, struct sophia_9p_c
     c->tx_storage = v.transaction ? v.transaction : c->tx;
     c->tx_capacity = v.transaction ? v.transaction_capacity : sizeof(c->tx);
     c->next_submission = 1;
-    c->object_fid = c->upload_fid = UINT32_MAX;
+    c->object_fid = UINT32_MAX;
+    if (attached) {
+        c->root = root;
+        c->bootstrap = 2; /* Preserve the admitted identity; start at api. */
+        return sf_session_drive(c);
+    }
     return sf_started(&c->boot_op, sophia_9p_version(wire, &c->boot_op.handle));
+}
+int sophia_sf_client_init_buffers(struct sophia_sf_client *c, struct sophia_9p_client *wire,
+                                  struct sophia_sf_negotiate offer, enum sophia_sf_profile profile,
+                                  const struct sophia_sf_buffers *buffers)
+{
+    return initialize(c, wire, offer, profile, buffers, 0, SOPHIA_9P_NOFID);
+}
+int sophia_sf_client_init_attached(struct sophia_sf_client *c, struct sophia_9p_client *wire,
+                                  uint32_t root, struct sophia_sf_negotiate offer,
+                                  enum sophia_sf_profile profile, const struct sophia_sf_buffers *buffers)
+{
+    return initialize(c, wire, offer, profile, buffers, 1, root);
 }
 int sophia_sf_client_ready(const struct sophia_sf_client *c)
 {
@@ -105,6 +160,28 @@ static int bootstrap_drive(struct sophia_sf_client *c)
     }
     return sf_started(&c->boot_op, r);
 }
+static int queue_paired_submit(struct sophia_sf_client *c)
+{
+    uint8_t b[24];
+    size_t cap = c->wire->msize - 23u;
+    int r;
+    if (!c->negotiated || c->submit_stage != 1 || !c->submit_op.active || c->submit_pair)
+        return 0;
+    if (c->iounit[1] && cap > c->iounit[1])
+        cap = c->iounit[1];
+    /* Earlier fragments must have replied before the final fragment is issued. */
+    if (c->tx_size - c->tx_offset > cap)
+        return 0;
+    if (sophia_sf_submit_encode(b, c->epoch, c->next_submission - 1, (uint32_t)c->tx_size))
+        return SOPHIA_9P_INVALID;
+    r = sophia_9p_write(c->wire, c->fids[2], 0, b, 24, &c->paired_submit_op.handle);
+    if (r == SOPHIA_9P_BUSY)
+        return 0; /* No request queued; the sequential path remains valid. */
+    if (r)
+        return r;
+    c->paired_submit_op.active = c->submit_pair = c->submit_sent = 1;
+    return 0;
+}
 int sf_session_drive(struct sophia_sf_client *c)
 {
     int r = bootstrap_drive(c);
@@ -119,7 +196,13 @@ int sf_session_drive(struct sophia_sf_client *c)
         if (r)
             return r;
     }
-    if (c->submit_stage && !c->submit_op.active && !(c->submit_stage == 2 && c->submit_wait)) {
+    /* Retain successful reusable writers. Refusals still clunk their assembly.
+     * Await the covering ACK before admitting another record on this token. */
+    if (c->submit_stage == 4 && c->transaction_mode == 1 && !c->submit_error)
+        c->submit_stage = 7;
+    if (c->submit_stage == 7 && c->acked_sequence >= c->submitted_sequence)
+        c->submit_stage = 0;
+    if (c->submit_stage && !c->submit_pair && !c->submit_op.active && !(c->submit_stage == 2 && c->submit_wait)) {
         if (c->submit_stage == 1) {
             size_t n = c->tx_size - c->tx_offset, cap = c->wire->msize - 23u;
             if (c->iounit[1] && cap > c->iounit[1])
@@ -128,6 +211,10 @@ int sf_session_drive(struct sophia_sf_client *c)
                 n = cap;
             r = sophia_9p_write(c->wire, c->fids[1], c->tx_offset, c->tx_storage + c->tx_offset, n,
                                 &c->submit_op.handle);
+        } else if (c->submit_stage == 2 && c->combined_submit) {
+            sf_put(c->tx_storage + 24, c->fold_sequence, 8);
+            r = sophia_9p_write(c->wire, c->frame_submit_fid, 0, c->tx_storage, c->tx_size,
+                               &c->submit_op.handle);
         } else if (c->submit_stage == 2) {
             uint8_t b[24];
             if (sophia_sf_submit_encode(b, c->epoch, c->next_submission - 1, (uint32_t)c->tx_size))
@@ -135,8 +222,14 @@ int sf_session_drive(struct sophia_sf_client *c)
             r = sophia_9p_write(c->wire, c->fids[2], 0, b, 24, &c->submit_op.handle);
         } else if (c->submit_stage == 4)
             r = sophia_9p_clunk(c->wire, c->fids[1], &c->submit_op.handle);
-        else if (c->submit_stage == 5)
-            r = sophia_9p_walk(c->wire, c->root, &names[1], 1, &c->submit_op.handle, &c->fids[1]);
+        else if (c->submit_stage == 5) {
+            const char *name = c->transaction_mode == 2 ? "transaction" : "transaction-reuse";
+            if (!c->transaction_mode &&
+                (!c->negotiated || c->acked_sequence < c->submitted_sequence))
+                r = SOPHIA_9P_BUSY;
+            else
+                r = sophia_9p_walk(c->wire, c->root, &name, 1, &c->submit_op.handle, &c->fids[1]);
+        }
         else if (c->submit_stage == 6) {
             /* Clunk cannot release accepted custody. A caller may defer its
              * cumulative ack behind an object fetch or event consumption;
@@ -146,6 +239,11 @@ int sf_session_drive(struct sophia_sf_client *c)
             else
                 r = sophia_9p_lopen(c->wire, c->fids[1], 2, &c->submit_op.handle);
         }
+        else if (c->submit_stage == 8) {
+            const char *name = "frame-submit";
+            r = sophia_9p_walk(c->wire, c->root, &name, 1, &c->submit_op.handle, &c->frame_submit_fid);
+        } else if (c->submit_stage == 9)
+            r = sophia_9p_lopen(c->wire, c->frame_submit_fid, 1, &c->submit_op.handle);
         else
             r = SOPHIA_9P_BUSY;
         r = sf_started(&c->submit_op, r);
@@ -154,13 +252,19 @@ int sf_session_drive(struct sophia_sf_client *c)
         if (c->submit_stage == 2 && c->submit_op.active)
             c->submit_sent = 1;
     }
+    r = queue_paired_submit(c);
+    if (r)
+        return r;
     r = sf_session_object_drive(c);
     if (r)
         return r;
-    return sf_session_upload_drive(c);
+    r = sf_session_file_drive(c);
+    if (r)
+        return r;
+    return sf_session_control_drive(c);
 }
 /* ESTALE on the events, submit or ack stream is kept distinct from a
- * protocol violation. Object retention and upload slots never set it. */
+ * protocol violation. Object retention never set it. */
 static int remote_failure(struct sophia_sf_client *c, uint32_t error, int stream)
 {
     c->remote_error = error;
@@ -170,13 +274,26 @@ static int remote_failure(struct sophia_sf_client *c, uint32_t error, int stream
 }
 static int submission_reply(struct sophia_sf_client *c, const struct sophia_9p_reply *r)
 {
+    if (r->type == 7 && c->submit_stage == 8 && r->error == 2) {
+        c->frame_submit_mode = 2;
+        c->submit_stage = 0;
+        return 0;
+    }
+    if (r->type == 7 && c->submit_stage == 5 && !c->transaction_mode && r->error == 2) {
+        c->transaction_mode = 2;
+        return 0;
+    }
     if (r->type == 7 && c->submit_stage == 2) {
         /* EAGAIN transferred nothing: never re-driven in this service pass. */
         if (r->error == 11) {
+            if (c->submitted)
+                return SOPHIA_9P_INVALID;
             c->submit_sent = 0;
             c->submit_wait = 1;
             return 0;
         }
+        /* The folded ACK is confirmed only by the exact Rwrite; the caller re-covers it. */
+        c->fold_sequence = 0;
         /* EALREADY after observed custody is that custody; otherwise fatal. */
         if (r->error == 114 && c->submitted) {
             c->submit_replied = 1;
@@ -187,26 +304,39 @@ static int submission_reply(struct sophia_sf_client *c, const struct sophia_9p_r
          * refusal with no meaning beyond its errno: nothing was journaled,
          * and clunk discards the staging. */
         if (r->error != 114 && r->error != 116 && c->negotiated && !c->submitted) {
-            uint64_t kind = sf_get(c->tx_storage + 6, 2);
             c->submit_sent = 0;
             c->submit_error = r->error;
             c->submit_stage = 4;
-            /* A refused upload record leaves nothing for the writer to wait on. */
-            if ((kind == SOPHIA_SF_RESOURCE_BEGIN && c->upload_stage == 1) ||
-                ((kind == SOPHIA_SF_RESOURCE_END || kind == SOPHIA_SF_RESOURCE_CANCEL) &&
-                 c->upload_stage == 6))
-                c->upload_closing = 1;
             return 0;
         }
     }
     if (r->type == 7)
         return remote_failure(c, r->error, 1);
+    if (c->submit_stage == 8) {
+        if (r->type != 111 || r->count != 1) return SOPHIA_9P_INVALID;
+        c->submit_stage = 9;
+        return 0;
+    }
+    if (c->submit_stage == 9) {
+        if (r->type != 13) return SOPHIA_9P_INVALID;
+        c->frame_submit_iounit = r->iounit;
+        c->frame_submit_mode = 1;
+        c->submit_stage = 0;
+        return 0;
+    }
     if (c->submit_stage >= 4) {
         if (c->submit_stage == 5 && r->count != 1)
             return SOPHIA_9P_INVALID;
-        if (c->submit_stage == 6)
+        if (c->submit_stage == 6) {
             c->iounit[1] = r->iounit;
-        c->submit_stage = c->submit_stage == 6 ? 0 : (uint8_t)(c->submit_stage + 1);
+            if (!c->transaction_mode)
+                c->transaction_mode = 1;
+        }
+        if (c->submit_stage == 6 && c->transaction_mode == 1 &&
+            c->welcome.selected_revision == 13 && !c->frame_submit_mode)
+            c->submit_stage = 8;
+        else
+            c->submit_stage = c->submit_stage == 6 ? 0 : (uint8_t)(c->submit_stage + 1);
         return 0;
     }
     if (r->type != 119 || !r->count)
@@ -216,15 +346,54 @@ static int submission_reply(struct sophia_sf_client *c, const struct sophia_9p_r
         if (c->tx_offset == c->tx_size)
             c->submit_stage = 2;
     } else {
-        if (r->count != 24)
+        if (r->count != (c->combined_submit ? c->tx_size : 24u))
             return SOPHIA_9P_INVALID;
         c->submit_replied = 1;
+        if (c->combined_submit && sf_session_lean(c)) {
+            /* Lean: the exact Rwrite is custody and confirms the header word. */
+            if (c->fold_sequence > c->acked_sequence)
+                c->acked_sequence = c->fold_sequence;
+            c->fold_sequence = 0;
+            c->submitted = 1;
+        }
         c->submit_stage = c->submitted ? 4 : 3;
     }
     return 0;
 }
+/* Defer reconciliation until the reply batch is drained so a pending events
+ * read can establish custody even after a contradictory record reply. */
+static int finish_paired_submit(struct sophia_sf_client *c)
+{
+    struct sophia_9p_reply reply = {0};
+    if (!c->submit_pair || !c->pair_record_done || !c->pair_submit_done)
+        return 0;
+    reply.type = c->pair_reply_type;
+    reply.count = c->pair_reply_count;
+    reply.error = c->pair_reply_error;
+    c->submit_pair = 0;
+    if (!c->pair_record_ok) {
+        c->pair_failed = 1;
+        if (reply.type == 119 && reply.count == 24)
+            c->submitted = 1; /* Known acceptance must never be replayed. */
+        if (reply.type == 7 && reply.error != 114) {
+            c->submit_sent = 0;
+            c->submit_stage = 1; /* Failed record, not a retryable submit. */
+        } else
+            c->submit_stage = 2; /* Unknown unless custody was observed. */
+        if (c->pair_record_type == 7)
+            return remote_failure(c, c->pair_record_error, 1);
+        return SOPHIA_9P_INVALID;
+    }
+    c->tx_offset = c->tx_size;
+    c->submit_stage = 2;
+    return submission_reply(c, &reply);
+}
 static int receive(struct sophia_sf_client *c, const struct sophia_9p_reply *r)
 {
+#if SOPHIA_CONTROL_RING
+    if (c->control_image && c->control_image->control.request.serial == r->handle.serial)
+        return ss_control_reply(c->control_image, r);
+#endif
     if (sf_same(&c->boot_op, r->handle)) {
         c->boot_op.active = 0;
         if (r->type == 7)
@@ -262,7 +431,26 @@ static int receive(struct sophia_sf_client *c, const struct sophia_9p_reply *r)
     }
     if (sf_same(&c->submit_op, r->handle)) {
         c->submit_op.active = 0;
+        if (c->submit_pair) {
+            c->pair_record_done = 1;
+            c->pair_record_type = r->type;
+            c->pair_record_error = r->error;
+            c->pair_record_ok = r->type == 119 && r->count == c->tx_size - c->tx_offset;
+            return 0;
+        }
+        if (c->submit_stage == 2 && r->type == 119 && r->count == (c->combined_submit ? c->tx_size : 24u))
+            c->submit_accepted = 1;
         return submission_reply(c, r);
+    }
+    if (sf_same(&c->paired_submit_op, r->handle)) {
+        c->paired_submit_op.active = 0;
+        c->pair_submit_done = 1;
+        c->pair_reply_type = r->type;
+        c->pair_reply_count = r->count;
+        c->pair_reply_error = r->error;
+        if (r->type == 119 && r->count == 24)
+            c->submit_accepted = 1;
+        return 0;
     }
     if (sf_same(&c->event_op, r->handle)) {
         c->event_op.active = 0;
@@ -289,9 +477,15 @@ static int receive(struct sophia_sf_client *c, const struct sophia_9p_reply *r)
         c->object_op.active = 0;
         return sf_session_object_reply(c, r);
     }
-    if (sf_same(&c->upload_op, r->handle)) {
-        c->upload_op.active = 0;
-        return sf_session_upload_reply(c, r);
+    if (sf_same(&c->file_op, r->handle)) {
+        int status;
+        c->file_op.active = 0;
+        status = sf_session_file_reply(c, r);
+        return status || !c->status_pending ? status : sf_session_status_finish(c);
+    }
+    if (sf_same(&c->ctl_op, r->handle)) {
+        c->ctl_op.active = 0;
+        return sf_session_control_reply(c, r);
     }
     return SOPHIA_9P_INVALID;
 }
@@ -323,6 +517,9 @@ int sophia_sf_client_service(struct sophia_sf_client *c, size_t budget)
         if (r)
             return c->terminal = r;
     }
+    r = finish_paired_submit(c);
+    if (r)
+        return c->terminal = r;
     r = sf_session_drive(c);
     if (r)
         c->terminal = r;
@@ -333,11 +530,27 @@ static void submission_arm(struct sophia_sf_client *c, size_t n)
     c->next_submission++;
     c->tx_size = n;
     c->tx_offset = 0;
-    c->submit_stage = 1;
+    c->combined_submit = c->frame_submit_mode == 1 && c->transaction_mode == 1 &&
+        sf_get(c->tx_storage + 6, 2) == SOPHIA_SFT_COMMIT && n <= c->wire->msize - 23u &&
+        (!c->frame_submit_iounit || n <= c->frame_submit_iounit);
+    c->submit_stage = c->combined_submit ? 2 : 1;
+    c->fold_sequence = 0;
+    if (c->combined_submit && sf_session_lean(c) && !c->ack_op.active) {
+        uint64_t bound = c->fold_limit && c->fold_limit < c->consumed_sequence ? c->fold_limit
+                                                                               : c->consumed_sequence;
+        if (bound > c->acked_sequence)
+            c->fold_sequence = bound;
+    }
     c->submitted = c->submit_replied = 0;
     c->submitted_sequence = 0;
     c->submit_wait = c->submit_sent = 0;
     c->submit_error = 0;
+    c->submit_pair = c->pair_record_done = c->pair_record_ok = 0;
+    c->pair_submit_done = c->pair_failed = 0;
+    c->pair_reply_type = 0;
+    c->pair_reply_count = c->pair_reply_error = 0;
+    c->pair_record_type = c->submit_accepted = 0;
+    c->pair_record_error = 0;
 }
 int sf_session_queue(struct sophia_sf_client *c, const struct sophia_sf_record *value)
 {
@@ -352,7 +565,10 @@ int sf_session_queue(struct sophia_sf_client *c, const struct sophia_sf_record *
     r.header.epoch = c->epoch;
     r.header.submission = c->next_submission;
     r.header.sequence = 0;
-    status = sophia_sf_encode(c->tx_storage, c->tx_capacity, &r, &n);
+    status = sophia_sf_encode_revision(c->tx_storage, c->tx_capacity,
+                                       c->negotiated ? c->welcome.selected_revision : 8, &r, &n);
+    if (!status && r.header.kind >= SOPHIA_SFT_OPEN && r.header.kind <= SOPHIA_SFT_COMMIT &&
+        (!c->have_limits || n > c->limits.max_candidate_bytes)) return SOPHIA_9P_ARGUMENT;
     if (status)
         return status;
     submission_arm(c, n);
@@ -387,13 +603,25 @@ int sophia_sf_client_submit_bytes(struct sophia_sf_client *c, const void *record
         return SOPHIA_9P_BUSY;
     if (sf_get(b + 8, 8) != c->epoch || c->next_submission == UINT64_MAX)
         return SOPHIA_9P_ARGUMENT;
-    if (!sf_session_candidate_allowed(c, (uint16_t)kind))
+    if (kind == SOPHIA_SF_KIND_IMAGE_BEGIN) {
+        /* Sealed ingress at r9; at r10 only the DMA-BUF opt-in beside
+         * the owned ring still submits ImageBegin. */
+        if (!sf_session_image_r9(c) &&
+            !(sf_session_image_r10(c) &&
+              (c->welcome.capabilities & SOPHIA_SF_CAP_DMABUF_IMAGE)))
+            return SOPHIA_9P_ARGUMENT;
+    } else if (!sf_session_candidate_allowed(c, (uint16_t)kind))
         return SOPHIA_9P_ARGUMENT;
     /* tx is idle scratch until armed; a refused record changes no state. */
     memmove(c->tx_storage, b, bytes);
     sf_put(c->tx_storage + 16, c->next_submission, 8);
-    if (sophia_sf_decode(c->tx_storage, bytes, &value))
+    if (kind == SOPHIA_SF_KIND_IMAGE_BEGIN) {
+        if (!sf_session_image_begin_valid(c, c->tx_storage, bytes))
+            return SOPHIA_9P_INVALID;
+    } else if (sophia_sf_decode_revision(c->tx_storage, bytes, c->welcome.selected_revision, &value))
         return SOPHIA_9P_INVALID;
+    if (kind >= SOPHIA_SFT_OPEN && kind <= SOPHIA_SFT_COMMIT &&
+        (!c->have_limits || bytes > c->limits.max_candidate_bytes)) return SOPHIA_9P_ARGUMENT;
     submission_arm(c, bytes);
     return 0;
 }
@@ -405,10 +633,12 @@ int sophia_sf_client_submission(const struct sophia_sf_client *c, uint64_t *id,
     *id = c->next_submission - 1;
     if (!*id)
         *stage = SOPHIA_SF_SUBMISSION_NONE;
-    else if (c->submitted)
+    else if (c->submitted || (c->terminal && c->submit_accepted))
         *stage = SOPHIA_SF_SUBMISSION_CUSTODIED;
     else if (c->submit_error)
         *stage = SOPHIA_SF_SUBMISSION_REFUSED;
+    else if (c->submit_pair)
+        *stage = SOPHIA_SF_SUBMISSION_ISSUED;
     else if (c->submit_stage == 1 || (c->submit_stage == 2 && !c->submit_sent))
         *stage = SOPHIA_SF_SUBMISSION_STAGED;
     else if (c->submit_stage == 2 || c->submit_stage == 3)
@@ -438,7 +668,7 @@ int sophia_sf_client_ack_through(struct sophia_sf_client *c, uint64_t sequence)
         return c->terminal;
     if (sequence > c->consumed_sequence)
         return SOPHIA_9P_ARGUMENT;
-    if (c->ack_op.active)
+    if (c->ack_op.active || c->fold_sequence)
         return SOPHIA_9P_BUSY;
     if (sequence <= c->acked_sequence)
         return 0;

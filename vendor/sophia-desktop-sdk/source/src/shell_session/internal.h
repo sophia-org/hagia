@@ -20,6 +20,29 @@ static inline void ss_consumed(struct sophia_ss *s, uint64_t sequence)
     s->progress = 1;
 }
 int ss_status(const struct sophia_ss *);
+/* Free queue slot and bytes outside any reservation. */
+int ss_room(const struct sophia_ss *, size_t bytes);
+/* Admits one already-encoded candidate (submission 0) with a new ticket. */
+int ss_admit_encoded(struct sophia_ss *, const uint8_t *, size_t, uint64_t *ticket);
+/* Image adapter hooks; each does nothing without an attached adapter. */
+void ss_image_drive(struct sophia_ss *, uint64_t now_ms);
+int ss_image_event(struct sophia_ss *, const struct sophia_sf_record *);
+void ss_image_status(struct sophia_ss *);
 int ss_pump(struct sophia_ss *, size_t budget);
+/* Owned-ring hooks (shell r10), called by the image adapter. */
+struct sophia_ss_image;
+int ss_ring_mode(const struct sophia_ss_image *);
+int ss_ring_active(const struct sophia_ss_image *);
+void ss_ring_drive(struct sophia_ss_image *, uint64_t now_ms);
+void ss_ring_lost(struct sophia_ss_image *);
+void ss_ring_event(struct sophia_ss_image *, const uint8_t *, size_t);
+int ss_ring_status(struct sophia_ss_image *, const struct sophia_sf_record *);
+int ss_ring_poll_out(const struct sophia_ss_image *);
+int64_t ss_ring_timeout(const struct sophia_ss_image *, uint64_t now_ms);
+struct sophia_ss_frame_stream;
+int ss_frame_check(const struct sophia_ss_frame_stream *, const struct sophia_sf_record *);
+void ss_frame_submitted(struct sophia_ss_frame_stream *, const struct sophia_sf_record *);
+void ss_ring_frame_outcome(struct sophia_ss_image *, const struct sophia_sf_record *);
+void ss_ring_frame_refused(struct sophia_ss_image *, const struct sophia_sf_record *);
 int ss_handoff(struct sophia_ss *);
 #endif

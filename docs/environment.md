@@ -138,31 +138,18 @@ These have no substitute, and a missing one fails the gate: `nim`, `nph`, a C
 compiler, `java`, `jq`, `tla2tools.jar`, Alloy 6.2.0 and an admitted Z3. A
 system without Java can still run `nimble test`.
 
-**The vendored C SDK stops the gate on Darwin, OpenBSD, NetBSD, DragonFly and
-Redox today.** Its own tests run first, and at revision `93361918d` some do not
-compile outside Linux. On FreeBSD 19 of 20 compile and pass:
+The vendored C SDK's own tests run first. At revision `331c4aa5a` its library
+compiles on Linux, Darwin, FreeBSD, OpenBSD and NetBSD. It has no peer credential
+adapter for DragonFly or Redox, so there the gate stops before any Hagia test.
 
-| Needed in the SDK | By |
-| --- | --- |
-| A peer credential adapter in `src/desktop_connection.c`, and socket flags set with `fcntl` there and in its test | Darwin |
-| A peer credential adapter in the same file | OpenBSD, NetBSD, DragonFly, Redox |
-| `F_LOCK` renamed in `src/tests/lock_client_test.c`; `unistd.h` defines that name | Darwin, FreeBSD, OpenBSD, NetBSD |
-
-The gate builds every SDK test program, names those that do not compile and runs
-the rest. The names must equal the list for that system in the table below. A
-program that newly fails to compile stops the gate, and so does a listed one that
-now compiles. `sophia_9p_client_test`, `launch_auth_test`, `wm_files_test` and
-`wm_session_test` cover the SDK code Hagia uses and are required everywhere. On a
-system without a peer credential adapter the SDK library itself does not compile,
-so none of them builds and no Hagia test runs.
-
-Vendored files change only by vendoring a published SDK revision. The rename is
-published in SDK commit `6122b60`. The Darwin adapter is not in a revision that
-Hagia can take yet; with it and the rename, the Mini has all 20 programs passing
-on macOS in a separate copy. SDK `6fe9d502f`, Sophia's pin, is no help on FreeBSD: its
-`src/image_producer/offers.c` does not compile there, which stops the library.
-The `hagia` binary compiles neither the adapter nor the lock test, so it can be
-built before then.
+The gate builds every SDK test program and runs those that build. It names the
+rest, counted against the SDK's Linux list, because the SDK itself drops some
+programs on other systems. The names must equal the list for that system in the
+table below. A program that newly fails to compile stops the gate, and so does a
+listed one that is now built. `sophia_9p_client_test`, `launch_auth_test`,
+`wm_files_test` and `wm_session_test` cover the SDK code Hagia uses and are
+required everywhere. Vendored files change only by vendoring a published SDK
+revision.
 
 One test may be skipped: "SIGTERM reaches Hagia as a PID namespace init", in
 `tests/tgraceful_stop.nim`, where `/usr/bin/unshare` or `/proc` is missing. It
@@ -174,8 +161,8 @@ any difference:
 | System | Expected skips | SDK tests left out |
 | --- | --- | --- |
 | Linux | 0 | none |
-| FreeBSD | 1 | `lock_client_test` |
-| Darwin, OpenBSD, NetBSD, DragonFly, Redox | 1 | none listed; the library does not compile yet |
+| Darwin, FreeBSD, OpenBSD, NetBSD | 1 | the nine image, handoff, descriptor and control ring fixtures that need Linux; the script names each |
+| DragonFly, Redox | 1 | none listed; the library does not compile yet |
 | Any other | refused until it is added | |
 
 What was run where, as of 2026-12-26:
@@ -183,11 +170,11 @@ What was run where, as of 2026-12-26:
 | System | Evidence |
 | --- | --- |
 | Linux | The full gate. The substitutes were run with the first choices hidden. |
-| macOS | By the Mini: the binary builds and 41 selected tests pass at `5729460`. The SDK's own check fails to compile, so the gate cannot pass yet. |
+| macOS, arm64 | By the Mini, natively, with SDK `331c4aa5a`: `nimble test` passes, 542 pass, one skip and nine SDK tests left out, all expected. The format check and the models passed separately. No session. |
 | PureDarwin | By the Mini: the same 41 tests at the older pin `2ba92d984`. |
-| FreeBSD 15.2, amd64 | The policy gate, `tools/check_sophia_policy.sh`, passes in a VM at `f10f7a4cd` with Hagia programs cross-built on Linux with Zig 0.16.0 and the SDK's C tests built there: 542 pass, one skip and one SDK test left out, both expected. `nimble verify` has not run there: no Nim build, format check or models. No session either. |
-| NetBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers. |
-| OpenBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers, with the `nim.cfg` line below. |
+| FreeBSD 15.2, amd64 | The policy gate, `tools/check_sophia_policy.sh`, passes in a VM with SDK `331c4aa5a`: 542 pass, one skip and nine SDK tests left out, all expected. Hagia's programs were cross-built on Linux with Zig 0.16.0; the SDK's C tests were built there. `nimble verify` has not run there: no Nim build, format check or models. No session either. |
+| NetBSD | Nothing run. The binary, its tests and the SDK's tests compile and link from Linux against Zig 0.16.0's headers. |
+| OpenBSD | Nothing run. The same programs compile and link from Linux, with the `nim.cfg` line below. |
 | DragonFly | Nothing run. `nim check --os:dragonfly` accepts the source, which checks no header. |
 | Redox | Nothing run, and nothing can be built: Nim 2.4.4 has no such target. |
 

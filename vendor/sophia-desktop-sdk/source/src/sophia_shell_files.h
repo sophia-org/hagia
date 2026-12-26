@@ -1,6 +1,7 @@
 #ifndef SOPHIA_SHELL_FILES_H
 #define SOPHIA_SHELL_FILES_H
 #include "sophia_shell_files_content.h"
+#include "sophia_shell_frame_types.h"
 #include "sophia_shell_files_roles.h"
 #include "sophia_shell_files_descriptors.h"
 #include <stddef.h>
@@ -16,6 +17,7 @@ enum sophia_sf_kind {
     SOPHIA_SF_DESCRIPTORS = 5,
     SOPHIA_SF_TABS = 6,
     SOPHIA_SF_SHORTCUTS = 7,
+    SOPHIA_SF_FOCUSED_LABELS = 8,
     SOPHIA_SF_NEGOTIATED = 16,
     SOPHIA_SF_REFUSED = 17,
     SOPHIA_SF_SUBMITTED = 18,
@@ -42,6 +44,7 @@ enum sophia_sf_kind {
     SOPHIA_SF_DESCRIPTOR_LAUNCHER_OUTCOME = 51,
     SOPHIA_SF_DESCRIPTOR_LAUNCHER_ACTIVATION = 52,
     SOPHIA_SF_DESCRIPTOR_LAUNCH_OUTCOME = 53,
+    SOPHIA_SF_WHEEL_STEPS = 59,
     SOPHIA_SF_NEGOTIATE = 256,
     SOPHIA_SF_ALLOCATION_REQUEST = 257,
     SOPHIA_SF_RESOURCE_BEGIN = 258,
@@ -65,6 +68,7 @@ enum sophia_sf_kind {
     SOPHIA_SF_REFERENCE_CANDIDATE = 276,
     SOPHIA_SF_DESCRIPTOR_LAUNCHER_CANDIDATE = 277,
     SOPHIA_SF_DESCRIPTOR_LAUNCHER_ACTIVATION_ACK = 278,
+    SOPHIA_SF_INDICATOR_STEP = 282,
 };
 struct sophia_sf_header {
     uint16_t kind;
@@ -73,6 +77,7 @@ struct sophia_sf_header {
 struct sophia_sf_record {
     struct sophia_sf_header header;
     union {
+        union sophia_sft_value frame;
         struct sophia_sf_limits limits;
         struct sophia_sf_outputs outputs;
         struct sophia_sf_negotiated negotiated;
@@ -128,6 +133,9 @@ struct sophia_sf_record {
         struct sophia_sf_descriptors descriptors;
         struct sophia_sf_tabs tabs;
         struct sophia_sf_shortcuts shortcuts;
+        struct sophia_sf_focused_labels focused_labels;
+        struct sophia_sf_wheel_steps wheel_steps;
+        struct sophia_sf_indicator_step indicator_step;
     } value;
 };
 /* Validate complete records; output arguments and destination stay unchanged on error.
@@ -141,4 +149,37 @@ size_t sophia_sf_record_bytes(const struct sophia_sf_record *);
 int sophia_sf_decode(const void *, size_t, struct sophia_sf_record *);
 int sophia_sf_submit_encode(uint8_t dst[24], uint64_t epoch, uint64_t submission, uint32_t bytes);
 int sophia_sf_ack_encode(uint8_t dst[16], uint64_t epoch, uint64_t sequence);
+/* Negotiated shell revision 9 adds ResourceStatus Rejected reason 13,
+ * image_channel_unavailable, and Submitted receipts naming ImageBegin
+ * (0x7000). sophia_sf_decode/encode keep the r<=8 bounds and refuse both. The
+ * _revision variants take the negotiated revision (1-10, or explicit SFT 13)
+ * and admit reason 13 only for status 3 at revision 9. Submitted candidate_kind 0x7000 is valid
+ * at revisions 9 and 10; other bounds are unchanged. Selecting a revision does not
+ * advertise it.
+ * Revision 10 (spec/sophia-owned-ring.md) replaces the shell CPU image path
+ * with owned rings (capability bit 15). It retires sealed ingress, so reason
+ * 13 stays r9-only; candidate_kind 0x7000 also serves optional r10 DMA-BUF.
+ * Revision 10 alone also carries FocusedLabels (kind 8, capability bit 22) and
+ * its ObjectPublished, and WheelSteps, IndicatorStep and its Submitted (kinds
+ * 59 and 282, capability bit 21); sophia_sf_record_bytes is 0 for the kinds.
+ * Explicit revision 13 additionally uses value.frame for SFT requests/events
+ * and admits their Submitted kinds. The ordinary codecs still refuse them. */
+#define SOPHIA_SF_REVISION_IMAGE_CHANNEL 9u
+#define SOPHIA_SF_REVISION_OWNED_RING 10u
+#define SOPHIA_SF_CAP_CONTENT_SURFACE (UINT64_C(1) << 7)
+#define SOPHIA_SF_CAP_SEALED_IMAGE (UINT64_C(1) << 13)
+#define SOPHIA_SF_CAP_DMABUF_IMAGE (UINT64_C(1) << 14)
+#define SOPHIA_SF_CAP_OWNED_RING (UINT64_C(1) << 15)
+/* Wheel steps over a bar's indicators (Sophia t040). */
+#define SOPHIA_SF_CAP_WORKSPACE_WHEEL (UINT64_C(1) << 21)
+/* One optional label for the focused window of each output (Sophia t043). */
+#define SOPHIA_SF_CAP_FOCUSED_LABEL (UINT64_C(1) << 22)
+/* The exact edge-provider mask: reservation, content surface, discrete
+ * input and owned ring (bits 1, 7, 8, 15). */
+#define SOPHIA_SF_EDGE_CAPABILITIES UINT64_C(0x8182)
+#define SOPHIA_SF_REASON_IMAGE_CHANNEL_UNAVAILABLE 13u
+#define SOPHIA_SF_KIND_IMAGE_BEGIN 0x7000u
+int sophia_sf_decode_revision(const void *, size_t, uint16_t revision, struct sophia_sf_record *);
+int sophia_sf_encode_revision(void *, size_t, uint16_t revision, const struct sophia_sf_record *,
+                              size_t *);
 #endif

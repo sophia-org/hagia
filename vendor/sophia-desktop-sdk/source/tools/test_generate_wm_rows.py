@@ -21,7 +21,7 @@ class GeneratedRows(unittest.TestCase):
         parsed = rows(FILES)
         records = parsed["records"]
         self.assertEqual(sum(row[3] is None for row in records), 8)
-        self.assertEqual(sum(row[3] is not None for row in records), 15)
+        self.assertEqual(sum(row[3] is not None for row in records), 16)
         header, source = gen.render(parsed)
         self.assertIn("sophia-wm-files-v1.kdl row-layouts", header)
         for retired in ("sophia_wm_v1", "SOPHIA_WM_V1", "frame"):
@@ -64,6 +64,10 @@ class RefusedSchemas(unittest.TestCase):
         start = FILES.index('        extension-record "ProjectionPresentationBinding"')
         end = FILES.index("        }\n", start) + len("        }\n")
         self.refuse(FILES[:start] + FILES[end:])
+
+    def test_row_offsets_must_be_explicit_and_packed(self):
+        self.refuse(self.edit('sample=3 offset=16', 'sample=3 offset=12'))
+        self.refuse(self.edit('sample=3 offset=16', 'sample=3'))
 
     def test_changed_field_shape(self):
         self.refuse(self.edit('field "focus_index" type="u32"', 'field "focus_index" type="bytes"'))

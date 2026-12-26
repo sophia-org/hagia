@@ -3,7 +3,7 @@
 
 /* Encode with the live epoch and submission 0; a stand-in id satisfies
  * validation and hand-off assigns the real one. BUSY: no room. */
-static int encode(const struct sophia_sf_record *record, uint64_t epoch, uint8_t *dst,
+static int encode(const struct sophia_sf_record *record, uint16_t revision, uint64_t epoch, uint8_t *dst,
                   size_t capacity, size_t *n)
 {
     struct sophia_sf_record r;
@@ -14,7 +14,7 @@ static int encode(const struct sophia_sf_record *record, uint64_t epoch, uint8_t
     r.header.epoch = epoch;
     r.header.submission = 1;
     r.header.sequence = 0;
-    status = sophia_sf_encode(dst, capacity, &r, n);
+    status = sophia_sf_encode_revision(dst, capacity, revision, &r, n);
     if (status)
         return status == -1 ? SOPHIA_9P_INVALID : SOPHIA_9P_BUSY;
     memset(dst + 16, 0, 8);
@@ -49,6 +49,20 @@ size_t sophia_ss_record_bytes(const struct sophia_sf_record *record)
         r.header.epoch = r.value.descriptor_launcher_activation_ack.grant.connection_epoch;
         break;
     }
+    if (r.header.kind == SOPHIA_SF_INDICATOR_STEP) {
+        const struct sophia_sf_indicator_step *v = &r.value.indicator_step;
+        return v->transaction && v->grant_connection_epoch && v->grant_content_epoch &&
+                       v->event_id && v->snapshot_generation
+                   ? SOPHIA_SF_INDICATOR_STEP_BYTES
+                   : 0;
+    }
+    if (r.header.kind >= SOPHIA_SFT_OPEN && r.header.kind <= SOPHIA_SFT_COMMIT) {
+        struct sophia_sft_record frame = {r.header, r.value.frame};
+        frame.header.epoch = r.header.kind == SOPHIA_SFT_COMMIT
+                                ? frame.value.commit.candidate.grant_connection_epoch
+                                : frame.value.stream.key.connection_epoch;
+        return sophia_sft_record_bytes(&frame, SOPHIA_SFT_REVISION);
+    }
     return sophia_sf_record_bytes(&r);
 }
 /* Encode the whole group into free queue bytes before any state changes.
@@ -68,7 +82,7 @@ static int admit(struct sophia_ss *s, const struct sophia_sf_record *records, si
             return SOPHIA_9P_ARGUMENT;
         if (capacity > s->files.tx_capacity)
             capacity = s->files.tx_capacity;
-        status = encode(&records[i], s->files.epoch, s->queue + s->queue_used + used, capacity,
+        status = encode(&records[i], s->files.welcome.selected_revision, s->files.epoch, s->queue + s->queue_used + used, capacity,
                         &n);
         /* Only a record that could never fit, or overruns a reservation, is
          * an argument error; otherwise the queue is merely full now. */
@@ -79,6 +93,8 @@ static int admit(struct sophia_ss *s, const struct sophia_sf_record *records, si
             status = SOPHIA_9P_ARGUMENT;
         if (status)
             return status;
+        if (records[i].header.kind >= SOPHIA_SFT_OPEN && records[i].header.kind <= SOPHIA_SFT_COMMIT &&
+            (!s->files.have_limits || n > s->files.limits.max_candidate_bytes)) return SOPHIA_9P_ARGUMENT;
         sizes[i] = n;
         used += n;
     }
@@ -126,13 +142,16 @@ int sophia_ss_reserve(struct sophia_ss *s, uint16_t slots, size_t bytes,
     s->reserved_slots = slots;
     s->reserved_bytes = bytes;
     out->serial = ++s->reservation;
+    out->owner = s;
+    out->epoch = s->files.epoch;
     out->slots = slots;
     out->bytes = bytes;
     return 0;
 }
 static int release(struct sophia_ss *s, struct sophia_ss_reservation *v)
 {
-    if (!s || !v || !s->reserved || v->serial != s->reservation)
+    if (!s || !v || !s->reserved || v->owner != s || v->epoch != s->files.epoch ||
+        v->serial != s->reservation)
         return SOPHIA_9P_ARGUMENT;
     s->reserved = 0;
     s->reserved_slots = 0;
@@ -144,7 +163,8 @@ int sophia_ss_commit(struct sophia_ss *s, struct sophia_ss_reservation *v,
                      const struct sophia_sf_record *records, size_t count, uint64_t *first_ticket)
 {
     int r;
-    if (!s || !v || !s->reserved || v->serial != s->reservation)
+    if (!s || !v || !s->reserved || v->owner != s || v->epoch != s->files.epoch ||
+        v->serial != s->reservation)
         return SOPHIA_9P_ARGUMENT;
     if (ss_final(s)) {
         (void)release(s, v);
@@ -161,6 +181,25 @@ int sophia_ss_cancel(struct sophia_ss *s, struct sophia_ss_reservation *v)
 {
     return release(s, v);
 }
+int ss_room(const struct sophia_ss *s, size_t bytes)
+{
+    return s->queued + s->reserved_slots < s->slots &&
+           bytes <= s->queue_capacity - s->queue_used - s->reserved_bytes &&
+           bytes <= s->files.tx_capacity && s->next_ticket < UINT64_MAX - s->reserved_slots;
+}
+int ss_admit_encoded(struct sophia_ss *s, const uint8_t *b, size_t n, uint64_t *ticket)
+{
+    if (s->state != SOPHIA_SS_READY || !ss_room(s, n))
+        return SOPHIA_9P_BUSY;
+    memcpy(s->queue + s->queue_used, b, n);
+    memset(s->queue + s->queue_used + 16, 0, 8);
+    s->queue_used += n;
+    *ticket = s->next_ticket;
+    s->entries[s->queued].ticket = s->next_ticket;
+    s->entries[s->queued++].bytes = n;
+    ss_set(s, s->next_ticket++, SOPHIA_SS_ADMITTED_LOCAL, 0);
+    return 0;
+}
 /* Hand the queue head to the file client, which copies it and assigns its id. */
 int ss_handoff(struct sophia_ss *s)
 {
@@ -170,6 +209,7 @@ int ss_handoff(struct sophia_ss *s)
     if (s->state != SOPHIA_SS_READY || s->flight || !s->queued)
         return 0;
     n = s->entries[0].bytes;
+    s->files.fold_limit = sophia_ss_ack_limit(s);
     r = sophia_sf_client_submit_bytes(&s->files, s->queue, n);
     if (r == SOPHIA_9P_BUSY)
         return 0;
@@ -195,64 +235,4 @@ int sophia_ss_outcome(const struct sophia_ss *s, uint64_t ticket, enum sophia_ss
     if (error)
         *error = t->ticket == ticket ? t->error : 0;
     return 0;
-}
-static int upload_gate(struct sophia_ss *s, uint64_t *ticket)
-{
-    if (!s || !ticket)
-        return SOPHIA_9P_ARGUMENT;
-    if (ss_final(s))
-        return ss_status(s);
-    if (s->state != SOPHIA_SS_READY || s->flight || s->queued || s->reserved)
-        return SOPHIA_9P_BUSY;
-    return s->next_ticket == UINT64_MAX ? SOPHIA_9P_ARGUMENT : 0;
-}
-/* The file client staged an upload record itself; track it like a hand-off. */
-static int adopt(struct sophia_ss *s, int status, uint64_t *ticket)
-{
-    enum sophia_sf_submission stage;
-    if (status)
-        return status;
-    (void)sophia_sf_client_submission(&s->files, &s->flight_id, &stage);
-    s->flight = 1;
-    s->flight_ticket = s->next_ticket++;
-    ss_set(s, s->flight_ticket, SOPHIA_SS_IN_FLIGHT, 0);
-    *ticket = s->flight_ticket;
-    (void)ss_pump(s, 0);
-    return 0;
-}
-int sophia_ss_upload_begin(struct sophia_ss *s, struct sophia_sf_resource_begin v,
-                           uint64_t *ticket)
-{
-    int r = upload_gate(s, ticket);
-    return r ? r : adopt(s, sophia_sf_client_upload_begin(&s->files, v), ticket);
-}
-int sophia_ss_upload_end(struct sophia_ss *s, uint64_t transaction, uint64_t *ticket)
-{
-    int r = upload_gate(s, ticket);
-    return r ? r : adopt(s, sophia_sf_client_upload_end(&s->files, transaction), ticket);
-}
-int sophia_ss_upload_cancel(struct sophia_ss *s, uint64_t transaction, uint64_t *ticket)
-{
-    int r = upload_gate(s, ticket);
-    return r ? r : adopt(s, sophia_sf_client_upload_cancel(&s->files, transaction), ticket);
-}
-int sophia_ss_upload_chunk(struct sophia_ss *s, const void *bytes, size_t count)
-{
-    int r;
-    if (!s)
-        return SOPHIA_9P_ARGUMENT;
-    if (ss_final(s))
-        return ss_status(s);
-    r = sophia_sf_client_upload_chunk(&s->files, bytes, count);
-    if (!r)
-        (void)ss_pump(s, 0);
-    return r;
-}
-int sophia_ss_upload_ready(const struct sophia_ss *s)
-{
-    return s && !ss_final(s) && sophia_sf_client_upload_ready(&s->files);
-}
-int sophia_ss_upload_pending(const struct sophia_ss *s)
-{
-    return s && !ss_final(s) && sophia_sf_client_upload_pending(&s->files);
 }

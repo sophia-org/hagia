@@ -14,9 +14,9 @@
 #include <unistd.h>
 
 #define EPOCH 41u
-enum { F_ROOT = 1, F_API, F_LIMITS, F_TOPOLOGY, F_EVENTS, F_TX, F_SUBMIT, F_ACK };
+enum { F_ROOT = 1, F_API, F_LIMITS, F_TOPOLOGY, F_EVENTS, F_TX, F_SUBMIT, F_ACK, F_STATUS };
 static const char *const names[] = {"api",    "limits",      "topology", "events",
-                                    "transaction", "submit", "ack"};
+                                    "transaction", "submit", "ack", "status"};
 
 struct peer {
   int fd;
@@ -33,10 +33,18 @@ struct peer {
   unsigned versions, attaches, submits, acks, tx_opens, topology_open, topology_opens;
   unsigned topology_again, submit_again, events_pending, negotiated;
   uint32_t submit_error, wrong_qid, extra_grant, outcome_after;
+  unsigned short_ack;
+  unsigned disconnect_submit;
+  uint32_t ack_error;
   uint64_t refused;
   uint64_t last_bytes_id;
   uint8_t last_bytes[SOPHIA_OF_MAX_CANDIDATE];
   size_t last_size;
+  /* The status file: absent (ENOENT on walk) while NULL. A nonzero iounit is
+   * advertised at open and any larger read is refused, not answered short. */
+  const char *status;
+  uint32_t status_open_error, status_read_error, status_iounit;
+  unsigned status_reads, status_clunks;
 };
 struct rig {
   struct peer peer;
@@ -216,6 +224,14 @@ static void submit(struct peer *p, uint16_t tag, const uint8_t *d) {
     return;
   }
   p->last_submit_id = id;
+  if (p->disconnect_submit && c.header.kind == SOPHIA_OF_PROPOSAL) {
+    if (p->disconnect_submit == 2) {
+      submitted(p, id, c.header.kind);
+      events(p);
+    }
+    assert(!shutdown(p->fd, SHUT_WR));
+    return;
+  }
   submitted(p, id, c.header.kind);
   if (c.header.kind == SOPHIA_OF_NEGOTIATE) {
     struct sophia_of_record r = {0};
@@ -270,6 +286,10 @@ static void request(struct peer *p, const uint8_t *m) {
       error(p, tag, 11);
       return;
     }
+    if (file == F_STATUS && !p->status) {
+      error(p, tag, 2);
+      return;
+    }
     p->files[target] = file;
     put(b, 1, 2);
     qid(b + 2, file_qid(p, file));
@@ -299,6 +319,13 @@ static void request(struct peer *p, const uint8_t *m) {
       }
       p->topology_open = fid;
     }
+    if (file == F_STATUS) {
+      if (p->status_open_error) {
+        error(p, tag, p->status_open_error);
+        return;
+      }
+      put(b + 13, p->status_iounit, 4);
+    }
     qid(b, file_qid(p, file));
     send_reply(p, 13, tag, b, 17);
   } else if (type == 116) {
@@ -309,7 +336,15 @@ static void request(struct peer *p, const uint8_t *m) {
       data(p, tag, (const uint8_t *)p->api, strlen(p->api), offset, n);
     else if (file == F_LIMITS)
       data(p, tag, p->limits, sizeof(p->limits), offset, n);
-    else if (file == F_TOPOLOGY) {
+    else if (file == F_STATUS) {
+      ++p->status_reads;
+      if (p->status_read_error)
+        error(p, tag, p->status_read_error);
+      else if (p->status_iounit && n > p->status_iounit)
+        error(p, tag, 22);
+      else
+        data(p, tag, (const uint8_t *)p->status, strlen(p->status), offset, n);
+    } else if (file == F_TOPOLOGY) {
       assert(p->topology_open == fid);
       if (p->object_chunk && n > p->object_chunk)
         n = p->object_chunk;
@@ -341,6 +376,14 @@ static void request(struct peer *p, const uint8_t *m) {
       assert(!offset && n == 16 && get(d, 8) == EPOCH);
       assert(sequence >= p->acked && sequence <= p->sequence);
       ++p->acks;
+      if (p->ack_error) {
+        error(p, tag, p->ack_error);
+        return;
+      }
+      if (p->short_ack) {
+        count(p, tag, 15);
+        return;
+      }
       /* Premature acknowledgement of an announcement releases nothing. */
       if (sequence >= p->announced && p->announced > p->acked &&
           p->object_read < p->object_size) {
@@ -363,6 +406,8 @@ static void request(struct peer *p, const uint8_t *m) {
       p->tx_fid = 0;
     if (p->files[fid] == F_TOPOLOGY && p->topology_open == fid)
       p->topology_open = 0;
+    if (p->files[fid] == F_STATUS)
+      ++p->status_clunks;
     p->files[fid] = 0;
     send_reply(p, 121, tag, NULL, 0);
   } else
@@ -651,6 +696,62 @@ static void retry_refusal_and_capacity(void) {
   drop(r);
 }
 
+static void all_output_outcomes_remain_ordered(void) {
+  struct rig *r = rig();
+  unsigned kind;
+  ready(r);
+  for (kind = SOPHIA_OF_VALIDATED; kind <= SOPHIA_OF_FAILED; ++kind) {
+    struct sophia_of_proposal v = proposal(kind);
+    const struct sophia_of_record *e;
+    uint64_t ticket, sequence;
+    r->peer.outcome_after = kind;
+    assert(!sophia_os_submit(r->session, &v, r->now + 1000, &ticket));
+    e = next_event(r);
+    assert(e && e->header.kind == SOPHIA_OF_OUTCOME);
+    assert(e->value.outcome.transaction == kind);
+    assert(e->value.outcome.outcome == kind);
+    sequence = e->header.sequence;
+    settle(r, 10);
+    assert(!sophia_os_event(r->session, &e));
+    assert(e->header.sequence == sequence && r->peer.acked < sequence);
+    assert(custody(r, ticket, NULL) == SOPHIA_OS_SUBMITTED);
+    assert(!sophia_os_consume(r->session));
+    settle(r, 10);
+    assert(r->peer.acked == sequence);
+    assert(sophia_os_state(r->session) == SOPHIA_OS_READY);
+  }
+  drop(r);
+}
+
+static void out_of_order_domains_and_ealready_refusal(void) {
+  struct rig *r = rig();
+  struct sophia_of_proposal v = proposal(50);
+  const struct sophia_of_record *e;
+  uint64_t ticket, next;
+  uint32_t wire;
+  ready(r);
+  r->peer.outcome_after = SOPHIA_OF_VALIDATED;
+  assert(!sophia_os_submit(r->session, &v, r->now + 1000, &ticket));
+  e = next_event(r);
+  assert(e && e->value.outcome.transaction == 50);
+  assert(!sophia_os_consume(r->session));
+  settle(r, 10);
+  v = proposal(3);
+  assert(!sophia_os_submit(r->session, &v, r->now + 1000, &ticket));
+  e = next_event(r);
+  assert(e && e->value.outcome.transaction == 3);
+  assert(!sophia_os_consume(r->session));
+  settle(r, 10);
+  assert(!sophia_os_next_transaction(r->session, &next) && next == 51);
+  r->peer.submit_error = 114;
+  v = proposal(4);
+  assert(!sophia_os_submit(r->session, &v, r->now + 1000, &ticket));
+  settle(r, 20);
+  assert(custody(r, ticket, &wire) == SOPHIA_OS_REFUSED_SUBMIT && wire == 114);
+  assert(sophia_os_state(r->session) == SOPHIA_OS_READY);
+  drop(r);
+}
+
 static void observe_only_and_refusal(void) {
   struct rig *r = rig_new(3, 1, 1, 1);
   struct sophia_of_proposal v = proposal(1);
@@ -710,6 +811,57 @@ static void protocol_faults(void) {
   drop(r);
 }
 
+static void terminal_ack_faults(void) {
+  const uint32_t errors[] = {0, 22, 116};
+  unsigned k;
+  for (k = 0; k < 3; ++k) {
+    struct rig *r = rig();
+    struct sophia_of_proposal v = proposal(1);
+    uint64_t ticket;
+    enum sophia_os_state state;
+    unsigned i;
+    ready(r);
+    r->peer.outcome_after = SOPHIA_OF_COMMITTED;
+    assert(!sophia_os_submit(r->session, &v, r->now + 1000, &ticket));
+    assert(next_event(r));
+    assert(custody(r, ticket, NULL) == SOPHIA_OS_SUBMITTED);
+    r->peer.short_ack = errors[k] == 0;
+    r->peer.ack_error = errors[k];
+    assert(!sophia_os_consume(r->session));
+    for (i = 0; i < 400 && !step(r); ++i) {}
+    assert(i < 400);
+    state = errors[k] == 116 ? SOPHIA_OS_STALE : SOPHIA_OS_FAILED;
+    assert(sophia_os_state(r->session) == state);
+    assert(sophia_os_remote_error(r->session) == errors[k]);
+    assert(custody(r, ticket, NULL) == SOPHIA_OS_SUBMITTED);
+    sophia_os_close(r->session);
+    assert(sophia_os_state(r->session) == state);
+    assert(custody(r, ticket, NULL) == SOPHIA_OS_SUBMITTED);
+    drop(r);
+  }
+}
+
+static void disconnected_proposal_custody(void) {
+  unsigned accepted;
+  for (accepted = 0; accepted < 2; ++accepted) {
+    struct rig *r = rig();
+    struct sophia_of_proposal v = proposal(1);
+    uint64_t ticket;
+    unsigned i;
+    enum sophia_os_custody expected = accepted ? SOPHIA_OS_SUBMITTED
+                                                : SOPHIA_OS_UNKNOWN_DISCONNECTED;
+    ready(r);
+    r->peer.disconnect_submit = accepted + 1;
+    assert(!sophia_os_submit(r->session, &v, r->now + 1000, &ticket));
+    for (i = 0; i < 400 && !step(r); ++i) {}
+    assert(i < 400);
+    assert(custody(r, ticket, NULL) == expected);
+    sophia_os_close(r->session);
+    assert(custody(r, ticket, NULL) == expected);
+    drop(r);
+  }
+}
+
 static void arguments(void) {
   struct sophia_os_config cfg;
   void *state = calloc(1, sophia_os_state_bytes());
@@ -727,13 +879,146 @@ static void arguments(void) {
   free(storage);
 }
 
+/* The status line (Sophia t257). */
+#define STATUS_LINE(records, bytes)                                            \
+  "sophia-output-status version=1 epoch=41 selected=3 journal_records="        \
+  #records " journal_bytes=" #bytes "\n"
+static int status_taken(struct rig *r, struct sophia_os_status *out) {
+  unsigned i;
+  for (i = 0; i < 100; ++i) {
+    int t = sophia_os_take_status(r->session, out);
+    if (t != SOPHIA_9P_AGAIN)
+      return t;
+    assert(!step(r));
+  }
+  return SOPHIA_9P_AGAIN;
+}
+static void status_reads_without_moving_the_journal(void) {
+  struct rig *r = rig();
+  struct sophia_os_status s;
+  const struct sophia_of_record *e;
+  const char *text = STATUS_LINE(2, 112);
+  unsigned acks;
+  /* Not before Ready, and nothing to take before a request. */
+  assert(sophia_os_request_status(r->session) == SOPHIA_9P_ARGUMENT);
+  ready(r);
+  acks = r->peer.acks;
+  assert(sophia_os_take_status(r->session, &s) == SOPHIA_9P_ARGUMENT);
+  /* Every read stays within the open's iounit, the end-of-file read too. */
+  r->peer.status = text;
+  r->peer.status_iounit = 7;
+  assert(!sophia_os_request_status(r->session));
+  assert(sophia_os_request_status(r->session) == SOPHIA_9P_BUSY);
+  assert(sophia_os_take_status(r->session, &s) == SOPHIA_9P_AGAIN);
+  assert(!status_taken(r, &s));
+  assert(s.available && s.epoch == EPOCH && s.selected_capabilities == 3 &&
+         s.journal_records == 2 && s.journal_bytes == 112);
+  assert(r->peer.status_reads == (strlen(text) + 6) / 7 + 1 &&
+         r->peer.status_clunks == 1);
+  assert(r->peer.acks == acks && r->peer.acked == 3);
+  assert(sophia_os_take_status(r->session, &s) == SOPHIA_9P_ARGUMENT);
+  /* An untaken result refuses only the next request. A topology the server
+   * announces meanwhile is still fetched, presented and acknowledged. */
+  r->peer.status_iounit = 0;
+  r->peer.status = STATUS_LINE(0, 0);
+  assert(!sophia_os_request_status(r->session));
+  settle(r, 20);
+  assert(sophia_os_request_status(r->session) == SOPHIA_9P_BUSY);
+  publish(&r->peer, 8);
+  e = next_event(r);
+  assert(e && e->header.kind == SOPHIA_OF_OBJECT_PUBLISHED &&
+         sophia_os_topology(r->session)->topology_epoch == 8);
+  assert(!sophia_os_consume(r->session));
+  settle(r, 10);
+  assert(r->peer.acked == r->peer.sequence);
+  assert(!sophia_os_take_status(r->session, &s) && s.available &&
+         !s.journal_records && !s.journal_bytes);
+  /* A status read and a topology fetch in flight together both finish. */
+  assert(!sophia_os_request_status(r->session));
+  publish(&r->peer, 9);
+  e = next_event(r);
+  assert(e && sophia_os_topology(r->session)->topology_epoch == 9);
+  assert(!sophia_os_consume(r->session));
+  assert(!status_taken(r, &s) && s.available);
+  assert(r->peer.status_clunks == 3 && !r->peer.topology_open);
+  assert(sophia_os_state(r->session) == SOPHIA_OS_READY);
+  drop(r);
+}
+static void status_absent_only_on_a_refused_walk(void) {
+  struct rig *r = rig();
+  struct sophia_os_status s;
+  unsigned stage;
+  /* An older server: no such name at walk. Ready, and asked again freely. */
+  ready(r);
+  assert(!sophia_os_request_status(r->session));
+  assert(!status_taken(r, &s) && !s.available);
+  assert(sophia_os_state(r->session) == SOPHIA_OS_READY);
+  assert(!sophia_os_request_status(r->session));
+  assert(!status_taken(r, &s) && !s.available);
+  drop(r);
+  /* The same errno from open or read is a fault, untaken. */
+  for (stage = 0; stage < 2; ++stage) {
+    r = rig();
+    ready(r);
+    r->peer.status = STATUS_LINE(0, 0);
+    if (stage)
+      r->peer.status_read_error = 2;
+    else
+      r->peer.status_open_error = 2;
+    assert(!sophia_os_request_status(r->session));
+    assert(fails(r));
+    assert(sophia_os_take_status(r->session, &s) == SOPHIA_9P_INVALID);
+    drop(r);
+  }
+}
+static void status_lines_refused_at_dispatch(void) {
+  static const char *const bad[] = {
+      "sophia-output-status version=1 epoch=42 selected=3 journal_records=0 journal_bytes=0\n",
+      "sophia-output-status version=1 epoch=41 selected=1 journal_records=0 journal_bytes=0\n",
+      "sophia-output-status version=1 epoch=41 selected=none journal_records=0 journal_bytes=0\n",
+      "sophia-output-status version=2 epoch=41 selected=3 journal_records=0 journal_bytes=0\n",
+      "sophia-wm-status version=1 epoch=41 selected=3 journal_records=0 journal_bytes=0\n",
+      "sophia-output-status version=1 epoch=041 selected=3 journal_records=0 journal_bytes=0\n",
+      "sophia-output-status version=1 epoch=41 selected=3 journal_records=0 journal_bytes=0",
+      "sophia-output-status version=1 epoch=41 selected=3 journal_records=0 journal_bytes=0\n\n",
+      "sophia-output-status version=1 epoch=41 selected=3  journal_records=0 journal_bytes=0\n",
+      STATUS_LINE(65, 2080),  /* past the journal's record limit */
+      STATUS_LINE(1, 16385),  /* past its byte limit */
+      STATUS_LINE(1, 0),      /* a record with no bytes */
+      STATUS_LINE(0, 32),     /* bytes with no record */
+      STATUS_LINE(2, 63),     /* less than two headers */
+      ("sophia-output-status version=1 epoch=41 selected=3 journal_records=0 journal_bytes=0 "
+      "padding-padding-padding-padding-padding-padding-padding-padding-padding-padding-padding\n"),
+      "",
+  };
+  unsigned i;
+  for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+    struct rig *r = rig();
+    ready(r);
+    r->peer.status = bad[i];
+    assert(!sophia_os_request_status(r->session));
+    if (!fails(r)) {
+      fprintf(stderr, "status case %u was accepted\n", i);
+      abort();
+    }
+    drop(r);
+  }
+}
+
 int main(void) {
   for (attached_mode = 0; attached_mode < 2; ++attached_mode) {
     bootstrap_and_topology();
     proposal_outcome_and_republication();
     retry_refusal_and_capacity();
+    out_of_order_domains_and_ealready_refusal();
+    all_output_outcomes_remain_ordered();
     observe_only_and_refusal();
     protocol_faults();
+    terminal_ack_faults();
+    disconnected_proposal_custody();
+    status_reads_without_moving_the_journal();
+    status_absent_only_on_a_refused_walk();
+    status_lines_refused_at_dispatch();
   }
   arguments();
   puts("output_session_test: ok");

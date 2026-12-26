@@ -1,6 +1,37 @@
 #include "internal.h"
+#include "ring.h"
 #include <errno.h>
 #include <sys/socket.h>
+
+static int fail(struct sophia_9p_client *c, int result)
+{
+    size_t i;
+    for (i = 0; i < 2u * c->capacity; i++) {
+        struct sophia_9p_slot *s = &c->slots[i];
+        if (s->secret) {
+            p9_scrub(p9_data(c, i) + s->sent, s->bytes - s->sent);
+            s->secret = 0;
+        }
+    }
+    if (!c->terminal)
+        c->terminal = result;
+    return c->terminal;
+}
+void sophia_9p_close(struct sophia_9p_client *c)
+{
+    if (c)
+        (void)fail(c, SOPHIA_9P_CLOSED);
+}
+int sophia_9p_scrubbing_output(const struct sophia_9p_client *c)
+{
+    size_t i;
+    if (!c)
+        return 0;
+    for (i = 0; i < 2u * c->capacity; i++)
+        if (c->slots[i].secret)
+            return 1;
+    return 0;
+}
 
 size_t sophia_9p_storage_bytes(uint32_t msize, uint16_t requests)
 {
@@ -121,16 +152,24 @@ void p9_free_fid(struct sophia_9p_client *c, uint32_t f)
             return;
         }
 }
-static int output(struct sophia_9p_client *c, size_t budget)
+static int sendable(const struct sophia_9p_client *c, const struct sophia_9p_slot *s)
+{
+    return s->state == P9_QUEUED && (!c->barrier_serial || s->serial <= c->barrier_serial ||
+                                     s->serial == c->confirm_serial);
+}
+int p9_output(struct sophia_9p_client *c, size_t budget, int limited)
 {
     unsigned calls;
+    unsigned remaining = 4;
+    (void)limited;
+    (void)remaining;
     for (calls = 0; calls < 32 && budget; calls++) {
         size_t i, best = 2 * c->capacity, amount;
         uint64_t serial = UINT64_MAX;
         struct sophia_9p_slot *s;
         ssize_t n;
         for (i = 0; i < 2 * c->capacity; i++)
-            if (c->slots[i].state == P9_QUEUED && c->slots[i].serial < serial) {
+            if (sendable(c, &c->slots[i]) && c->slots[i].serial < serial) {
                 serial = c->slots[i].serial;
                 best = i;
             }
@@ -140,20 +179,35 @@ static int output(struct sophia_9p_client *c, size_t budget)
         amount = s->bytes - s->sent;
         if (amount > budget)
             amount = budget;
-        n = send(c->fd, p9_data(c, best) + s->sent, amount, MSG_DONTWAIT | MSG_NOSIGNAL);
+#if SOPHIA_CONTROL_RING
+        if (c->ring) {
+            if (limited && !remaining)
+                break;
+            if (limited && amount > remaining * 4096u)
+                amount = remaining * 4096u;
+            n = p9_ring_send(c->ring, c->fd, p9_data(c, best) + s->sent, amount);
+            if (limited && n > 0)
+                remaining -= ((unsigned)n + 4095) / 4096;
+        } else
+#endif
+            n = send(c->fd, p9_data(c, best) + s->sent, amount, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK)
                 break;
-            return c->terminal = SOPHIA_9P_IO;
+            return fail(c, SOPHIA_9P_IO);
         }
         if (!n)
-            return c->terminal = SOPHIA_9P_IO;
+            return fail(c, SOPHIA_9P_IO);
+        if (s->secret)
+            p9_scrub(p9_data(c, best) + s->sent, (size_t)n);
         s->sent += (size_t)n;
         budget -= (size_t)n;
-        if (s->sent == s->bytes)
+        if (s->sent == s->bytes) {
             s->state = P9_SENT;
+            s->secret = 0;
+        }
     }
     return 0;
 }
@@ -170,13 +224,19 @@ static int closed_status(const struct sophia_9p_client *c)
 }
 int sophia_9p_service(struct sophia_9p_client *c, size_t budget)
 {
+    return p9_service_visit(c, budget, 0);
+}
+int p9_service_visit(struct sophia_9p_client *c, size_t budget, int limited)
+{
     unsigned calls;
+    unsigned remaining = 4;
+    (void)remaining;
     int r;
     if (!c)
         return SOPHIA_9P_ARGUMENT;
     if (c->terminal)
         return closed_status(c);
-    r = output(c, budget);
+    r = p9_output(c, budget, limited);
     if (r)
         return r;
     for (calls = 0; calls < 32 && budget; calls++) {
@@ -186,16 +246,28 @@ int sophia_9p_service(struct sophia_9p_client *c, size_t budget)
         amount = c->rx_needed - c->rx_used;
         if (amount > budget)
             amount = budget;
-        n = recv(c->fd, c->rx + c->rx_used, amount, MSG_DONTWAIT);
+        if (c->barrier_serial && !c->ring && c->slots[c->barrier_slot].state == P9_DONE)
+            break;
+#if SOPHIA_CONTROL_RING
+        if (c->ring) {
+            uint64_t head = c->ring->head;
+            if (limited && !remaining && c->ring->start == c->ring->end)
+                break;
+            n = p9_ring_recv(c->ring, c->fd, c->rx + c->rx_used, amount);
+            if (limited && head != c->ring->head)
+                remaining--;
+        } else
+#endif
+            n = recv(c->fd, c->rx + c->rx_used, amount, MSG_DONTWAIT);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK)
                 break;
-            return c->terminal = SOPHIA_9P_IO;
+            return fail(c, SOPHIA_9P_IO);
         }
         if (!n) {
-            c->terminal = c->rx_used ? SOPHIA_9P_INVALID : SOPHIA_9P_CLOSED;
+            (void)fail(c, c->rx_used ? SOPHIA_9P_INVALID : SOPHIA_9P_CLOSED);
             return closed_status(c);
         }
         c->rx_used += (size_t)n;
@@ -203,12 +275,12 @@ int sophia_9p_service(struct sophia_9p_client *c, size_t budget)
         if (c->rx_used == 4) {
             c->rx_needed = p9_u32(c->rx);
             if (c->rx_needed < 7 || c->rx_needed > c->msize)
-                return c->terminal = SOPHIA_9P_INVALID;
+                return fail(c, SOPHIA_9P_INVALID);
         }
         if (c->rx_used == c->rx_needed && c->rx_used >= 7) {
             r = p9_receive(c);
             if (r)
-                return c->terminal = r;
+                return fail(c, r);
             c->rx_used = 0;
             c->rx_needed = 4;
         }
@@ -221,7 +293,7 @@ int sophia_9p_wants_write(const struct sophia_9p_client *c)
     if (!c || c->terminal)
         return 0;
     for (i = 0; i < 2 * c->capacity; i++)
-        if (c->slots[i].state == P9_QUEUED)
+        if (sendable(c, &c->slots[i]))
             return 1;
     return 0;
 }
