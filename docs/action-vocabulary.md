@@ -42,6 +42,11 @@ migration classifier, which maps the old string to the new action and reports
 it as *transformed*. A migrated profile is rewritten into Hagia's vocabulary;
 Triad's strings never become Hagia's.
 
+A bind must give a name exactly as registered, argument included:
+`focus-workspace 3`, never `focus-workspace 03`. `hagia config check` refuses
+any other `policy:` target and reports the action with the file and line of its
+bind. A pointer bind takes `move` or `resize` only.
+
 ### 3. Actions carry no arguments
 
 An action is a bare ordinal, so a parameterized Triad command becomes one of

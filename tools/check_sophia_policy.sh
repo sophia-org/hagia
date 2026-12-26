@@ -91,6 +91,23 @@ if "$build_dir/hagia" config check --config="$build_dir/invalid-policy.kdl"; the
     echo "Hagia config check accepted invalid policy geometry" >&2
     exit 1
 fi
+# A bind Sophia could not register stops the session at login, so the CLI
+# names the action and its line first.
+printf 'schema 1\nshortcut {\n  bind "Super+x" "policy:no-such-action"\n}\n' \
+    >"$build_dir/unknown-action.kdl"
+chmod 600 "$build_dir/unknown-action.kdl"
+if refusal=$("$build_dir/hagia" config check \
+    --config="$build_dir/unknown-action.kdl" 2>&1); then
+    echo "Hagia config check accepted an unknown policy action" >&2
+    exit 1
+fi
+case "$refusal" in
+    *'"no-such-action"'*'unknown-action.kdl:3'*) ;;
+    *)
+        echo "Hagia config check did not locate the unknown action: $refusal" >&2
+        exit 1
+        ;;
+esac
 # The size vocabulary reaches the CLI through the same validator, so the CLI
 # path covers it too rather than only the in-process tests above.
 printf 'schema 1\npolicy { default-column-width { fixed 99999; } }\n' \

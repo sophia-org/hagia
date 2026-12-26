@@ -78,15 +78,28 @@ proc collectPhysicalBindings*(
       item.result =
         migration.result &
         "; the freeze profile retains only move and resize pointer actions"
+    var chord = ""
+    var refusedTrigger = false
+    if item.disposition != MigrationDisposition.excluded and
+        kind in {MigrationBindingKind.key, MigrationBindingKind.pointer}:
+      # The profile this writes is refused whole for one trigger Hagia cannot
+      # read, so such a binding is reported here instead of written.
+      try:
+        chord = node.shortcutTrigger()
+      except DesktopProfileError as error:
+        refusedTrigger = true
+        item.disposition = MigrationDisposition.unsupported
+        item.result = migration.result & "; " & error.msg
     let settingName =
       case kind
       of MigrationBindingKind.key: "bind"
       of MigrationBindingKind.pointer: "pointer-bind"
       else: ""
-    let identity = settingName & ":" & item.trigger
+    let identity = settingName & ":" & chord
     if migration.outputCommand.len > 0 and settingName.len > 0 and not reserved and
-        not crossesPointerAuthority and not unsupportedPointerAction and
-        item.context == "global" and identity notin emitted:
+        not refusedTrigger and not crossesPointerAuthority and
+        not unsupportedPointerAction and item.context == "global" and
+        identity notin emitted:
       shortcutSettings.add(
         if migration.outputArgv.len > 0:
           # A preserved literal command is emitted as a command block, so the
@@ -102,6 +115,8 @@ proc collectPhysicalBindings*(
             ":" & migration.outputCommand & "\""
       )
       emitted.incl(identity)
+    elif refusedTrigger:
+      discard
     elif migration.outputCommand.len > 0 and item.context != "global":
       item.disposition = MigrationDisposition.excluded
       item.result =

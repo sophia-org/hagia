@@ -288,7 +288,7 @@ suite "Hagia foundation":
       path,
       "schema 1\nshortcut { profile \"daily\"; " &
         "bind \"Super+q\" \"session:close-window\"; " &
-        "bind \"Super+1\" \"policy:activate-view 1\"; " &
+        "bind \"Super+1\" \"policy:focus-workspace 1\"; " &
         "pointer-bind \"Super+left\" \"policy:move\"; }\n",
     )
     path.ownerOnly()
@@ -299,7 +299,7 @@ suite "Hagia foundation":
       "schema 1\nshortcut { profile \"daily\"; bind \"Super+q\" \"close-window\"; }\n",
       "schema 1\nshortcut { profile \"daily\"; bind \"Ctrl+Alt+Backspace\" \"session:logout\"; }\n",
       "schema 1\nshortcut { profile \"daily\"; pointer-bind \"Super+left\" \"session:logout\"; }\n",
-      "schema 1\nshortcut { profile \"daily\"; bind \"Super+q\" \"policy:first\"; bind \"super+Q\" \"policy:second\"; }\n",
+      "schema 1\nshortcut { profile \"daily\"; bind \"Super+q\" \"policy:focus-next\"; bind \"super+Q\" \"policy:focus-prev\"; }\n",
     ]:
       writeFile(path, source)
       path.ownerOnly()
@@ -325,7 +325,7 @@ suite "Hagia foundation":
         "  bind \"Super+e\" { exec \"thunar\"; }\n" &
         "  bind \"Super+t\" \"application:work\"\n" &
         "  bind \"Super+q\" \"session:close-window\"\n" &
-        "  bind \"Super+1\" \"policy:activate-view 1\"\n" & "}\n" &
+        "  bind \"Super+1\" \"policy:focus-workspace 1\"\n" & "}\n" &
         "policy { layout \"scroller\"; inner-gap 4; }\n",
     )
     path.ownerOnly()
@@ -648,6 +648,69 @@ suite "Hagia foundation":
       )
       path.ownerOnly()
       discard loadDesktopProfile(path)
+
+  test "a bind to a policy action Hagia lacks is refused by name and line":
+    # Sophia registers exact names, and one it cannot find stops the session
+    # at login, after `config check` had called the profile valid.
+    let directory = createTempDir("hagia-policy-action-", "")
+    defer:
+      removeDir(directory)
+    let path = directory / "config.kdl"
+
+    proc refusal(source: string): string =
+      writeFile(path, source)
+      path.ownerOnly()
+      try:
+        discard loadDesktopProfile(path)
+      except DesktopProfileError as error:
+        result = error.msg
+
+    for command in [
+      "focus-column-nxt", "focus-workspace 10", "focus-workspace", "focus-workspace 01",
+      "focus-next 1", "resize-width 0.2", "Focus-next", "focus-next ", "move",
+    ]:
+      # The trigger also appears in a comment and in a disabled bind.
+      let message = refusal(
+        "schema 1\n// bind \"Super+x\" \"policy:" & command & "\"\nshortcut {\n" &
+          "  /- bind \"Super+x\" \"policy:focus-next\"\n" &
+          "  bind \"Super+n\" \"policy:focus-next\"\n  bind \"Super+x\" \"policy:" &
+          command & "\" label=\"Super+x\"\n}\n"
+      )
+      checkpoint(command & " -> " & message)
+      check message.endsWith(" at " & path & ":6")
+      if command.strip() == command:
+        check ("\"" & command & "\"") in message
+
+    # Two live binds share the trigger text, and the wrong one is named.
+    for (commands, line) in [
+      (["focus-next", "bogus"], ":4"),
+      (["bogus", "focus-next"], ":3"),
+      (["bogus", "bogus"], ":3"),
+    ]:
+      check refusal(
+        "schema 1\nshortcut {\n  bind \"Super+x\" \"policy:" & commands[0] &
+          "\"\n  bind \"Super+x\" \"policy:" & commands[1] & "\"\n}\n"
+      )
+        .endsWith("\"bogus\" does not exist at " & path & line)
+
+    check "\"focus-next\"" in
+      refusal(
+        "schema 1\nshortcut { pointer-bind \"Super+left\" \"policy:focus-next\"; }\n"
+      )
+
+    # An included file is named, not the file that includes it.
+    let included = directory / "binds.kdl"
+    writeFile(included, "\nshortcut {\n  bind \"Super+x\" \"policy:bogus\"\n}\n")
+    included.ownerOnly()
+    check refusal("schema 1\ninclude \"binds.kdl\"\n").endsWith(
+      " at " & included & ":3"
+    )
+
+    for action in PolicyAction:
+      check refusal(
+        "schema 1\nshortcut { bind \"Super+x\" \"policy:" & action.profileName() &
+          "\"; }\n"
+      ) == ""
 
   test "every shipped default binding names a key Sophia can resolve":
     # The compiled fallback is what an unconfigured desktop starts with, so a
@@ -1254,6 +1317,33 @@ cursor {
       "bind Super+Alt+j \"policy:split-down\"", "bind Super+Alt+k \"policy:split-up\"",
     ]:
       check carried in report.outputProfile
+
+  test "a migrated trigger Hagia cannot read is reported and never written":
+    let report = migrateTriadProfile(
+      """
+bindings {
+  bind "Super+o,w" "focus-left"
+  bind "Hyper+q" "focus-left"
+  bind "Super+j" "focus-left"
+  bind "super+J" "focus-right"
+}
+"""
+    )
+    check report.outputProfile.count("\n  bind ") == 1
+    var refused: seq[string]
+    for item in report.items:
+      if item.kind == MigrationItemKind.physicalBinding and
+          item.disposition == MigrationDisposition.unsupported:
+        check "shortcut" in item.result
+        refused.add(item.trigger)
+    check refused == @["Super+o,w", "Hyper+q"]
+    let directory = createTempDir("hagia-migrated-triggers-", "")
+    defer:
+      removeDir(directory)
+    let path = directory / "config.kdl"
+    writeFile(path, report.outputProfile)
+    path.ownerOnly()
+    discard loadDesktopProfile(path)
 
   test "every policy-authority Triad command is carried or names its refusal":
     # The parity criterion the whole port effort pointed at: migrating Triad's

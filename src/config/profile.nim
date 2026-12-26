@@ -4,7 +4,8 @@ import kdl
 from std/unicode import runes
 import nimcrypto/[hash, sha2]
 
-import ../types/[config_values, core, model]
+import ../policy/actions
+import ../types/[actions, config_values, core, model]
 import ./migration_common
 
 type
@@ -285,7 +286,8 @@ proc isReservedDesktopShortcut*(source: string): bool =
       discard
   result = control and alt
 
-proc shortcutTrigger(node: KdlNode): string =
+proc shortcutTrigger*(node: KdlNode): string =
+  ## The chord as Sophia will match it: one spelling for each physical chord.
   let source = node.args[0].kString()
   if source.len == 0 or source.len > 64:
     fail("shortcut trigger length is invalid")
@@ -328,6 +330,21 @@ proc shortcutTrigger(node: KdlNode): string =
   elif trigger == "/":
     trigger = "slash"
   $modifiers & ":" & trigger
+
+proc validatePolicyCommand(command: string) =
+  ## Sophia matches this text exactly against the names Hagia registers, and
+  ## a name it cannot find stops the session at login.
+  let name = command.split(' ')[0]
+  var known = false
+  for action in PolicyAction:
+    let candidate = action.profileName()
+    if candidate == command:
+      return
+    if candidate.split(' ')[0] == name:
+      known = true
+  if known:
+    fail("policy action \"" & command & "\" has a missing or unsupported argument")
+  fail("policy action \"" & command & "\" does not exist")
 
 proc validateShortcutSetting(node: KdlNode) =
   if node.name == "profile":
@@ -388,6 +405,12 @@ proc validateShortcutSetting(node: KdlNode) =
     for value in command:
       if value notin {'a' .. 'z', 'A' .. 'Z', '0' .. '9', '-', '_', ' ', '.'}:
         fail("policy shortcut target contains unsupported characters")
+    if node.name != "pointer-bind":
+      command.validatePolicyCommand()
+    elif command notin ["move", "resize"]:
+      fail(
+        "pointer shortcut policy action must be move or resize, not \"" & command & "\""
+      )
   of "session":
     if node.name == "pointer-bind":
       fail("pointer shortcut cannot invoke a session capability")
@@ -604,6 +627,36 @@ proc validateSetting(authority: ProfileAuthority, node: KdlNode, staged = false)
     if node.args.len != 1 or node.args[0].kind != KBool or node.args[0].kBool():
       fail("unavailable authority capability cannot be enabled")
 
+proc bindLocation(provenance: ValueProvenance, index: int, node: KdlNode): string =
+  ## Where a refused bind is written, as ` at path:line`. The parser keeps no
+  ## positions, so each line naming the trigger is altered in turn and parsed
+  ## again: the bind is on the line that changes it. A comment changes nothing.
+  result = " at " & provenance.path
+  if node.args.len == 0 or node.args[0].kind != KString or
+      node.args[0].kString().len == 0:
+    return
+  let trigger = node.args[0].kString()
+  try:
+    let source =
+      if provenance.path == "<compiled>":
+        compiledDesktopProfile
+      else:
+        readFile(provenance.path)
+    let lines = source.splitLines()
+    for number, line in lines:
+      if trigger notin line:
+        continue
+      var altered = lines
+      altered[number] = line.replace(trigger, trigger & "x")
+      try:
+        let section = parseKdl(altered.join("\n"))[provenance.ordinal - 1]
+        if section.children[index].args[0].kString() != trigger:
+          return result & ":" & $(number + 1)
+      except CatchableError:
+        continue
+  except IOError:
+    discard
+
 proc partition(
     nodes: openArray[ExpandedNode], generation: uint64, digest: string
 ): array[ProfileAuthority, AuthorityCandidate] =
@@ -634,8 +687,13 @@ proc partition(
     let owner = node.name.authority()
     if node.args.len != 0 or node.props.len != 0 or node.tag.isSome:
       fail("authority section " & node.name & " has an ambiguous shape")
-    for child in node.children:
-      owner.validateSetting(child)
+    for index, child in node.children:
+      try:
+        owner.validateSetting(child)
+      except DesktopProfileError as error:
+        if child.name in ["bind", "pointer-bind"]:
+          fail(error.msg & expanded.provenance.bindLocation(index, child))
+        raise
       if owner == ProfileAuthority.shortcut and child.name in ["bind", "pointer-bind"]:
         inc shortcutBindings
         if shortcutBindings > maxDesktopShortcutBindings:
