@@ -208,7 +208,8 @@ Log times are wrong on the BSDs. The `chronicles` library asks for clock 5, whic
 is the coarse wall clock on Linux only. On FreeBSD and OpenBSD clock 5 is the
 uptime, so a line there is dated a little after the start of 1970. NetBSD has no
 clock 5, and the library does not check for the error, so the time printed is
-undefined. Version 0.12.2 and its current source both do this. Only the log
+undefined. Version 0.12.2 and its current source both do this; it is reported
+upstream as `status-im/nim-chronicles` issue 201. Only the log
 lines are affected: the evidence file takes its time from Nim's own wall clock,
 and deadlines use the monotonic clock.
 
