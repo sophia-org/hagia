@@ -172,16 +172,13 @@ version; an older checkpoint gives every view the global values it had.
 ## h030
 
 `maximize-column`, `cycle-column-width` (both directions) and
-`expand-column` still change a column's stored width in a layout that
+`expand-column` changed a column's stored width in a layout that
 does not scroll. Only a scroller shows that width, so the user sees
 nothing until the layout goes back and the column has another size. h021
 fixed the same fault for the resize keys.
 
-A test on branch `test/hidden-scroller-column-keys` shows it for each of
-the four actions in each of the 13 layouts that do not scroll. It fails
-on purpose until this is fixed. The likely fix is the check h021 added,
-`outputScrolls`; what the keys should do instead, if anything, is not
-decided.
+The keys now do nothing outside a scroller, as in h021. A test covers each
+of the four actions in each of the 13 layouts that do not scroll.
 
 ## Landed on 2026-12-26
 
@@ -191,6 +188,7 @@ decided.
 | h025 | `298d00ee9` |
 | h027 | `572946043` |
 | h029 | `7c026223c` |
+| h030 | `9f4d8cfdb` |
 
 Each passed `nimble verify` on Linux. None was tried in a live session.
 
