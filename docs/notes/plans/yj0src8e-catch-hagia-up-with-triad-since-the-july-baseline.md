@@ -78,6 +78,29 @@ Two small faults, found in passing:
   Shift pair below it has them the other way round.
 - `docs/action-vocabulary.md` says 185 actions. The enum has 195.
 
+## h026
+
+Triad's configuration moved on in seven ways since the baseline. Sophia
+matches keys and Hagia only names actions, so each belongs to one side
+or the other.
+
+| Triad change | Commits | Where the work lies |
+| --- | --- | --- |
+| Validation checks keys, modifiers, commands, arguments, modes and duplicate binds, and reports every error with file, line and column | `98b30c8` | Hagia for its policy file. Hagia already validates a candidate and keeps the last good one; it lacks the positions and the full list. Showing the errors on screen is shell or Session work |
+| Multimedia keys can be bound and are bound by default | `a7c99a1`, `53851ec`, `53870a1` | Sophia first: no XF86 key name appears in `docs/configuration.md` or `sophia-config` (searched 2026-12-26, not tested). Then the default profile |
+| Binds fire under every keyboard layout | `c726aed` | Sophia. Whether Sophia has the fault was not checked |
+| Key sequences such as `Super+o,w`, with a panel of the follow-up keys | `4604d5e` | Sophia's shortcut authority, then the profile grammar |
+| The fallback config binds keyboard resize | `f3de399` | Hagia's default profile, with h021 |
+| `bsp-preselect-cancel` is bound in the dwindle layout | `a833e4c` | Hagia's default profile, if the action exists |
+| The hotkey overlay lists every key bound to a command and matches aliases | `0c2a16a`, `afc0071` | Shell work; Hagia supplies the names |
+
+This task covers the Hagia rows: validation with positions, and a
+default profile that binds what Triad's binds wherever Hagia has the
+action. Compare `examples/config/default.kdl` with Triad's default
+config bind by bind, and list each Triad bind as carried over, already
+present, or waiting on a named action or on Sophia. The rows that wait
+on Sophia need tasks in Sophia's queue.
+
 ## Not determined
 
 - Whether Sophia promises one layout space for every output's position.
