@@ -178,14 +178,13 @@ What was run where, as of 2026-12-26:
 | Redox | Nothing run, and nothing can be built: Nim 2.4.4 has no such target. |
 
 Code should ask whether a feature exists, not which system it is on. These
-branches still name a system:
+places still name a system:
 
 - `src/sophia/policy_signals.nim` uses `pipe` and `fcntl` where `macosx` is
   defined and `pipe2` elsewhere. `pipe2` comes from Nim's `posix/linux` module.
   It compiles for FreeBSD, OpenBSD and NetBSD; DragonFly and Redox have the call
-  too, untested.
-- `tests/tpolicy_signals.nim` lists descriptors through `/proc` except on
-  `macosx`, so it will fail on a system without `/proc`.
+  too, untested. `declared(pipe2)` cannot replace the name: that module declares
+  the call for every target, macOS included.
 - The skip table above, on purpose.
 
 For Redox, from source only. Hagia needs `poll`, Unix stream sockets, `fcntl`,

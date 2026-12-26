@@ -1,36 +1,23 @@
 import std/[posix, unittest]
-when not defined(macosx):
-  import std/[os, strutils]
 import sophia/policy_signals
 
-## The stop handler in this process: its wake pipe's descriptor flags and a
-## real SIGTERM. The binary-level stop paths are in `tgraceful_stop`.
+## The stop handler in process: the wake pipe's descriptor flags and what a
+## real SIGTERM does. The binary-level stop paths are in `tgraceful_stop`.
 
-when defined(macosx):
-  # No procfs. The test is single-threaded and opens only the pipe between
-  # the two samples. A second installation must leave the same two ends.
-  proc openDescriptors(): seq[cint] =
-    for fd in 0 ..< sysconf(SC_OPEN_MAX):
-      if fcntl(fd.cint, F_GETFD) >= 0:
-        result.add(fd.cint)
+proc openDescriptors(): seq[cint] =
+  ## New descriptors take the lowest free numbers, so a low range holds them all.
+  for fd in 0.cint ..< 1024:
+    if fcntl(fd, F_GETFD) >= 0:
+      result.add(fd)
 
-  let initial = openDescriptors()
+let initial = openDescriptors()
 
-  proc pipeDescriptors(): seq[cint] =
-    for fd in openDescriptors():
-      if fd notin initial:
-        result.add(fd)
-
-else:
-  proc pipeDescriptors(): seq[cint] =
-    ## Both ends of the wake pipe, found by the inode the read end names.
-    let name = expandSymlink("/proc/self/fd" / $stopWakeFd())
-    for kind, path in walkDir("/proc/self/fd"):
-      try:
-        if expandSymlink(path) == name:
-          result.add(cint(parseInt(path.extractFilename())))
-      except OSError:
-        discard
+proc pipeDescriptors(): seq[cint] =
+  ## Everything opened since the start. The test is single-threaded and opens
+  ## only the pipe, so a second pipe or a leak shows here too.
+  for fd in openDescriptors():
+    if fd notin initial:
+      result.add(fd)
 
 suite "stop signal installation":
   test "the wake pipe is nonblocking and close-on-exec at both ends":
