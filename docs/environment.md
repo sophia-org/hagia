@@ -172,7 +172,8 @@ What was run where, as of 2026-12-26:
 | Linux | The full gate. The substitutes were run with the first choices hidden. |
 | macOS | By the Mini: the binary builds and 41 selected tests pass at `5729460`. The SDK's own check fails to compile, so the gate cannot pass yet. |
 | PureDarwin | By the Mini: the same 41 tests at the older pin `2ba92d984`. |
-| FreeBSD, NetBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers for each. |
+| FreeBSD 15.2, amd64 | Two test binaries cross-built on Linux with Zig 0.16.0, in a VM: `tests/tpolicy_signals.nim` passes 3 of 3, and `hagia` starts and prints its usage. Nothing else, neither the gate nor a session. |
+| NetBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers. |
 | OpenBSD | Nothing run. The same compile fails in one file, which belongs to the dependency `nimcrypto`: `explicit_bzero` is undeclared. |
 | DragonFly | Nothing run. `nim check --os:dragonfly` accepts the source, which checks no header. |
 | Redox | Nothing run, and nothing can be built: Nim 2.4.4 has no such target. |
