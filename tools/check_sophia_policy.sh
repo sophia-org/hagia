@@ -2,14 +2,86 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+
+# The gate runs itself once under a log, so that every skipped test is counted.
+# This is the one table of how many skips each system may have. Tests decide by
+# probing for what they need, so a count that differs is a surprise and fails.
+if [ "${1:-}" != --counted ]; then
+    system=$(uname -s)
+    case "$system" in
+        Linux) expected_skips=0 ;;
+        # No PID namespaces: one test in tests/tgraceful_stop.nim.
+        Darwin | FreeBSD | OpenBSD | NetBSD | DragonFly | Redox) expected_skips=1 ;;
+        *)
+            echo "$0 has no expected skip count for $system" >&2
+            exit 1
+            ;;
+    esac
+    log_dir=$(mktemp -d "${TMPDIR:-/tmp}/hagia-policy-log.XXXXXXXX")
+    trap 'rm -rf "$log_dir"' EXIT HUP INT TERM
+    # Colour or a quieter level would hide the marker from the count.
+    export NIMTEST_COLOR=never NIMTEST_OUTPUT_LVL=PRINT_ALL
+    {
+        status=0
+        sh "$0" --counted || status=$?
+        echo "$status" >"$log_dir/status"
+    } | tee "$log_dir/output"
+    status=$(cat "$log_dir/status")
+    [ "$status" -eq 0 ] || exit "$status"
+    skips=$(grep -c '^ *\[SKIPPED\] ' "$log_dir/output" || true)
+    echo "hagia_policy_skips count=$skips expected=$expected_skips"
+    if [ "$skips" -ne "$expected_skips" ]; then
+        echo "Hagia policy tests skipped $skips tests, not $expected_skips" >&2
+        exit 1
+    fi
+    printf '%s\n' 'hagia_policy_tests schema=1 status=pass wire=9p2000.L scope=local_sdk_and_policy'
+    exit 0
+fi
+
 build_dir=$(mktemp -d "${TMPDIR:-/tmp}/hagia-policy.XXXXXXXX")
 trap 'rm -rf "$build_dir"' EXIT HUP INT TERM
 cd "$root"
 # Release dependency custody is a separate bound build. This contributor gate
 # uses the developer's Nim toolchain and private per-run output/cache paths.
 unset DISPLAY WAYLAND_DISPLAY
-make -C vendor/sophia-desktop-sdk/source -j"${CARGO_BUILD_JOBS:-$(nproc)}" \
-    BUILD="$build_dir/c-sdk" check
+sdk=vendor/sophia-desktop-sdk/source
+jobs=${CARGO_BUILD_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)}
+gnu_make=
+for candidate in make gmake; do
+    case "$("$candidate" --version 2>/dev/null)" in
+        "GNU Make"*) gnu_make=$candidate; break ;;
+    esac
+done
+if [ -z "$gnu_make" ]; then
+    echo "Hagia policy tests require GNU make, as make or gmake" >&2
+    exit 1
+fi
+# The SDK's own check calls sha256sum. Vendored files are not edited, so without
+# that command its list is checked here and the rest of its check is run.
+sdk_check=check-files
+if command -v sha256sum >/dev/null 2>&1; then
+    sdk_check=check
+elif command -v sha256 >/dev/null 2>&1; then
+    (cd "$sdk" && while read -r digest name; do
+        if [ "$(sha256 -q "$name")" != "$digest" ]; then
+            echo "$name: FAILED" >&2
+            exit 1
+        fi
+    done <spec/SHA256SUMS)
+else
+    (cd "$sdk" && shasum -a 256 -c spec/SHA256SUMS)
+fi
+if ! "$gnu_make" -C "$sdk" -j"$jobs" BUILD="$build_dir/c-sdk" "$sdk_check"; then
+    # Tell a system the SDK does not support from a test that failed. These two
+    # programs hold the code known to compile on some systems only.
+    if ! "$gnu_make" -C "$sdk" BUILD="$build_dir/c-sdk" \
+        "$build_dir/c-sdk/desktop_connection_test" \
+        "$build_dir/c-sdk/lock_client_test" >/dev/null 2>&1; then
+        echo "The vendored Sophia C SDK and its tests do not compile on $(uname -s)." >&2
+        echo "No Hagia test ran. docs/environment.md lists what the SDK needs." >&2
+    fi
+    exit 1
+fi
 nim c -r --hints:off --path:src --nimcache:"$build_dir/nimcache" \
     -o:"$build_dir/tdesktop-sdk" tests/tdesktop_sdk.nim
 nim c -r --hints:off --path:src --nimcache:"$build_dir/nimcache" \
@@ -124,4 +196,3 @@ if "$build_dir/hagia" config check --config="$build_dir/retired-size.kdl"; then
     echo "Hagia config check accepted a retired policy spelling" >&2
     exit 1
 fi
-printf '%s\n' 'hagia_policy_tests schema=1 status=pass wire=9p2000.L scope=local_sdk_and_policy'

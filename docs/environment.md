@@ -115,8 +115,89 @@ These are read by scripts, not by `src/`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `SOPHIA_ROOT` | none | A Sophia checkout. Required by `nimble test` and `nimble verify`. |
+| `SOPHIA_ROOT` | none | A Sophia checkout. Required by `nimble exportProof` only. |
 | `HAGIA_ALLOY`, `HAGIA_Z3` | `alloy`, `z3` | Model checkers for `nimble verify`. Alloy is pinned to 6.2.0; Z3 admits the known-good list in `tools/check_foundation_models.sh` (4.16.0, 5.1.0, 5.3.3), grown by verifying the expected results under a new version. |
 | `HAGIA_TLA2TOOLS_JAR` | under `~/src/Specula/lib/` | TLC jar for the profile lifecycle model. |
 | `HAGIA_SPECULA_ROOT` | `~/src/Specula` | Where the TLA+ tooling lives. |
 | `HAGIA_TLC_WORKERS` | `auto` | TLC worker count. |
+
+### Running `nimble verify` on other systems
+
+The targets are Linux, Darwin (macOS and PureDarwin), FreeBSD, OpenBSD, NetBSD,
+DragonFly and Redox. The scripts probe for a command and never ask which system
+they are on. Linux keeps the commands it always used:
+
+| First choice | Then | If none |
+| --- | --- | --- |
+| `nproc` | `getconf _NPROCESSORS_ONLN` | one job |
+| `make`, if it is GNU make | `gmake` | stop |
+| `sha256sum` | `sha256`, `shasum -a 256` | stop |
+| `timeout` | `gtimeout`, a `perl` alarm | stop; a model never runs without a limit |
+
+These have no substitute, and a missing one fails the gate: `nim`, `nph`, a C
+compiler, `java`, `jq`, `tla2tools.jar`, Alloy 6.2.0 and an admitted Z3. A
+system without Java can still run `nimble test`.
+
+**The vendored C SDK stops the gate everywhere but Linux today.** Its own tests
+run first, and at revision `93361918d` they do not compile elsewhere:
+
+| Needed in the SDK | By |
+| --- | --- |
+| A peer credential adapter in `src/desktop_connection.c`, and socket flags set with `fcntl` there and in its test | Darwin |
+| A peer credential adapter in the same file | OpenBSD, NetBSD, DragonFly, Redox |
+| `F_LOCK` renamed in `src/tests/lock_client_test.c`; `unistd.h` defines that name | Darwin, FreeBSD, OpenBSD, NetBSD |
+
+The gate then says so and runs no Hagia test. The changes come with the next SDK
+pin: vendored files change only by vendoring a published SDK revision. The rename
+is already published, in SDK commit `6122b60`. The adapters are not. On macOS the
+Mini has the Darwin adapter and the rename passing all 20 of the SDK's test
+programs in a separate copy. The `hagia` binary compiles neither file,
+so it can be built before then.
+
+One test may be skipped: "SIGTERM reaches Hagia as a PID namespace init", in
+`tests/tgraceful_stop.nim`, where `/usr/bin/unshare` or `/proc` is missing. It
+prints its reason. `tools/check_sophia_policy.sh` holds the one table of expected
+counts, prints `hagia_policy_skips` and fails on any other count:
+
+| System | Expected skips |
+| --- | --- |
+| Linux | 0 |
+| Darwin, FreeBSD, OpenBSD, NetBSD, DragonFly, Redox | 1 |
+| Any other | refused until it is added |
+
+What was run where, as of 2026-12-26:
+
+| System | Evidence |
+| --- | --- |
+| Linux | The full gate. The substitutes were run with the first choices hidden. |
+| macOS | By the Mini: the binary builds and 41 selected tests pass at `5729460`. The SDK's own check fails to compile, so the gate cannot pass yet. |
+| PureDarwin | By the Mini: the same 41 tests at the older pin `2ba92d984`. |
+| FreeBSD, NetBSD | Nothing run. The binary compiles and links from Linux against Zig 0.16.0's headers for each. |
+| OpenBSD | Nothing run. The same compile fails in one file, which belongs to the dependency `nimcrypto`: `explicit_bzero` is undeclared. |
+| DragonFly | Nothing run. `nim check --os:dragonfly` accepts the source, which checks no header. |
+| Redox | Nothing run, and nothing can be built: Nim 2.4.4 has no such target. |
+
+Code should ask whether a feature exists, not which system it is on. These
+branches still name a system:
+
+- `src/sophia/policy_signals.nim` uses `pipe` and `fcntl` where `macosx` is
+  defined and `pipe2` elsewhere. `pipe2` comes from Nim's `posix/linux` module.
+  It compiles for FreeBSD, OpenBSD and NetBSD; DragonFly and Redox have the call
+  too, untested.
+- `tests/tpolicy_signals.nim` lists descriptors through `/proc` except on
+  `macosx`, so it will fail on a system without `/proc`.
+- The skip table above, on purpose.
+
+For Redox, from source only. Hagia needs `poll`, Unix stream sockets, `fcntl`,
+`sigaction` with a self-pipe, `fsync` on files and directories, `lstat` and a
+monotonic clock. The Rust `libc` crate 0.2.192 declares all of these for Redox,
+which does not show that they work. Hagia never passes a descriptor over a
+socket: the launch-authentication descriptor is inherited by number. The first
+thing missing is a Nim target.
+
+These still need Linux. `nimble verify` runs none of them:
+
+- `tools/live_reload.sh` checks the running process through `/proc`.
+- `tools/check_sdk_export.sh` uses GNU `timeout`, `realpath -m` and `sha256sum`,
+  and needs a Sophia checkout.
+- `tools/sophia_pairing` reads `/proc` and isolates its runs with `bwrap`.

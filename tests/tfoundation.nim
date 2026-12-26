@@ -652,7 +652,9 @@ suite "Hagia foundation":
   test "a bind to a policy action Hagia lacks is refused by name and line":
     # Sophia registers exact names, and one it cannot find stops the session
     # at login, after `config check` had called the profile valid.
-    let directory = createTempDir("hagia-policy-action-", "")
+    # Resolved, because errors name the resolved path and macOS keeps its
+    # temporary directory behind a symlink.
+    let directory = createTempDir("hagia-policy-action-", "").expandFilename()
     defer:
       removeDir(directory)
     let path = directory / "config.kdl"

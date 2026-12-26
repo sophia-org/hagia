@@ -16,6 +16,7 @@ const
   # never mistaken for a deadline failure.
   stopBoundMsec = 3000
   stageBoundMsec = 15000
+  unsharePath = "/usr/bin/unshare"
 
 let hagiaBinary = getEnv("HAGIA_BINARY")
 
@@ -58,7 +59,7 @@ proc start(run: var Run, script: StopScript, namespaceInit = false) =
   if namespaceInit:
     # A PID namespace init ignores every signal it installed no handler for.
     run.process = startProcess(
-      "/usr/bin/unshare",
+      unsharePath,
       args =
         ["--user", "--map-root-user", "--pid", "--fork", "--kill-child", hagiaBinary],
       env = environment,
@@ -197,11 +198,15 @@ suite "graceful stop of the real binary":
       run.finish()
 
   test "SIGTERM reaches Hagia as a PID namespace init":
-    var run: Run
-    run.start(StopScript.idle, namespaceInit = true)
-    try:
-      run.reach(StopStage.idleRead)
-      let stopped = run.stop(SIGTERM)
-      run.requireGracefulStop(stopped, "SIGTERM")
-    finally:
-      run.finish()
+    if not fileExists(unsharePath) or not fileExists("/proc/self/status"):
+      echo "  skip reason: needs ", unsharePath, " and /proc"
+      skip()
+    else:
+      var run: Run
+      run.start(StopScript.idle, namespaceInit = true)
+      try:
+        run.reach(StopStage.idleRead)
+        let stopped = run.stop(SIGTERM)
+        run.requireGracefulStop(stopped, "SIGTERM")
+      finally:
+        run.finish()

@@ -8,7 +8,7 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/hagia-layout.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT HUP INT TERM
 violations=$work/violations
 : >"$violations"

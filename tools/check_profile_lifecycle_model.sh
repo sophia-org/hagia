@@ -4,15 +4,29 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 spec=$root/.specula-output/spec
 trace=$root/.specula-output/traces/startup.ndjson
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/hagia-lifecycle.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT HUP INT TERM
 
-for command in java jq timeout; do
+for command in java jq; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "Hagia profile lifecycle verification requires $command" >&2
         exit 1
     fi
 done
+
+# Each model gets thirty minutes. A system with no way to enforce that is
+# refused rather than left to run without a limit.
+if command -v timeout >/dev/null 2>&1; then
+    limited() { timeout 30m "$@"; }
+elif command -v gtimeout >/dev/null 2>&1; then
+    limited() { gtimeout 30m "$@"; }
+elif command -v perl >/dev/null 2>&1; then
+    # The alarm survives exec and ends the command.
+    limited() { perl -e 'alarm 1800; exec @ARGV or die "exec: $!\n"' "$@"; }
+else
+    echo "Hagia profile lifecycle verification requires timeout, gtimeout or perl" >&2
+    exit 1
+fi
 
 tla_jar=${HAGIA_TLA2TOOLS_JAR:-}
 if [ -z "$tla_jar" ]; then
@@ -37,7 +51,7 @@ run_tlc() {
     module=$3
     log=$work/$name.out
     metadata=$work/$name-states
-    if ! timeout 30m java -XX:+UseParallelGC -cp "$tla_jar" tlc2.TLC \
+    if ! limited java -XX:+UseParallelGC -cp "$tla_jar" tlc2.TLC \
         -cleanup -deadlock -workers "$workers" -metadir "$metadata" \
         -config "$config" "$module" >"$log" 2>&1; then
         sed -n '1,260p' "$log" >&2

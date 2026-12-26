@@ -2,7 +2,7 @@
 set -eu
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-work=$(mktemp -d)
+work=$(mktemp -d "${TMPDIR:-/tmp}/hagia-models.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT HUP INT TERM
 
 alloy_bin=${HAGIA_ALLOY:-alloy}
