@@ -31,7 +31,7 @@ ordinal, and never leave a gap. The catalog is a contiguous prefix from 1;
 `installConfiguration` selects the prefix supported by negotiated capabilities.
 New actions append at the end.
 
-The ceiling is 256 actions. Hagia uses 185.
+The ceiling is 256 actions. Hagia uses 195.
 
 ### 2. Names are Hagia's, not Triad's
 

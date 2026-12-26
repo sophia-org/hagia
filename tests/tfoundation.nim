@@ -17,6 +17,7 @@ import types/[session, wm_v1, wm_presentation]
 import sophia/policy_adapter
 
 const trackedDefaultDesktopProfile = staticRead("../examples/config/default.kdl")
+const actionVocabulary = staticRead("../docs/action-vocabulary.md")
 
 proc focusable(): WindowCapabilities =
   WindowCapabilities(movable: true, resizable: true, focusable: true)
@@ -603,6 +604,20 @@ suite "Hagia foundation":
     # their existing authority, including reload and process replacement.
     check shortcuts.values.len == 97
     check policyBindings == 88
+
+  test "the default output binds step the same way with and without Shift":
+    for (trigger, action) in {
+      "Super+Left": "focus-output-prev",
+      "Super+Right": "focus-output-next",
+      "Super+Shift+Left": "move-to-output-prev",
+      "Super+Shift+Right": "move-to-output-next",
+    }:
+      check compiledDesktopProfile.contains(
+        "bind \"" & trigger & "\" \"policy:" & action & "\""
+      )
+
+  test "the vocabulary document states the action count the enum has":
+    check actionVocabulary.contains("Hagia uses " & $ord(high(PolicyAction)) & ".")
 
   test "a trigger Sophia cannot bind is refused before a session is attempted":
     # A chord that passes the character check but names no key used to reach
