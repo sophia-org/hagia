@@ -1,9 +1,9 @@
 import std/tables
 
-import ../types/[core, model]
+import ../types/[core, model, tab_tree]
 import ../policy/entity_store
 import ../state/[queries, values]
-import ../entities/[column_ops, focus_ops, tag_ops]
+import ../entities/[column_ops, focus_ops, tab_tree_ops, tag_ops]
 
 import ./[placement, workspaces]
 
@@ -107,6 +107,11 @@ proc moveColumnToEdge*(model: var PolicyModel, outputId: OutputId, last: bool) =
 proc focusColumnEdge*(model: var PolicyModel, outputId: OutputId, last: bool) =
   if outputId notin model.outputs:
     fail("focus output does not exist")
+  if model.tabLayoutActive(outputId):
+    model.tabTreeCommand(
+      outputId, if last: TabTreeCommand.focusLast else: TabTreeCommand.focusFirst
+    )
+    return
   let columns = model.visibleColumns(outputId)
   if columns.len == 0:
     return

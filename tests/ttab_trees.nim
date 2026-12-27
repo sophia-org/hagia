@@ -1,6 +1,6 @@
 import std/[unittest, tables]
-import types/[core, model, tab_tree, projection]
-import policy/[state, entity_store, projection]
+import types/[actions, core, model, tab_tree, projection]
+import policy/[actions, state, entity_store, projection]
 import entities/tab_tree_ops
 
 proc caps(): WindowCapabilities =
@@ -186,3 +186,81 @@ suite "Triad tab trees":
     for node in model.tabTrees[view].nodes:
       check node.preselect == TabTreePreselect.none
     model.validate()
+
+suite "column focus in tree layouts":
+  for layout in [LayoutMode.splitTree, LayoutMode.dwindle, LayoutMode.frameTree]:
+    test "first and last follow the tree in " & $layout:
+      var model = initPolicyModel()
+      let output = model.addOutput(Rect(width: 900, height: 600))
+      let a = model.addWindow(output, caps(), SizeConstraints())
+      let b = model.addWindow(output, caps(), SizeConstraints())
+      model.setFocus(output, b)
+      model.setLayout(output, layout)
+      model.syncTabTrees()
+      if layout == LayoutMode.frameTree:
+        model.tabTreeCommand(output, TabTreeCommand.splitHorizontal)
+      # Now the tree's order and the column order differ.
+      model.tabTreeCommand(output, TabTreeCommand.moveLeft)
+      model.setFocus(output, a)
+      model.applyAction(output, PolicyAction.focusColumnFirst)
+      let left = model.outputs[output].focusedWindow
+      model.applyAction(output, PolicyAction.focusColumnLast)
+      let right = model.outputs[output].focusedWindow
+      var x = initTable[WindowId, int32]()
+      for placement in model.projectLayout(@[output], 0, 0, 0)[0].placements:
+        x[placement.window] = placement.geometry.x
+      check x[left] < x[right]
+      model.validate()
+
+  test "a nested column keeps its selected window":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 900, height: 600))
+    var windows: seq[WindowId]
+    for _ in 0 ..< 3:
+      windows.add(model.addWindow(output, caps(), SizeConstraints()))
+    model.setFocus(output, windows[0])
+    model.setLayout(output, LayoutMode.dwindle)
+    model.syncTabTrees()
+    model.tabTreeCommand(output, TabTreeCommand.focusRight)
+    model.tabTreeCommand(output, TabTreeCommand.focusUp)
+    check model.outputs[output].focusedWindow == windows[1]
+    model.applyAction(output, PolicyAction.focusColumnFirst)
+    check model.outputs[output].focusedWindow == windows[0]
+    model.applyAction(output, PolicyAction.focusColumnLast)
+    check model.outputs[output].focusedWindow == windows[1]
+
+  for action in [PolicyAction.focusColumnNext, PolicyAction.treeFocusRight]:
+    test $action & " crosses to the next output only from the edge":
+      for crosses in [true, false]:
+        var model = initPolicyModel()
+        model.settings.arrowCrossesOutputs = crosses
+        let left = model.addOutput(Rect(width: 900, height: 600))
+        let right = model.addOutput(Rect(x: 900, width: 900, height: 600))
+        let a = model.addWindow(left, caps(), SizeConstraints())
+        let b = model.addWindow(left, caps(), SizeConstraints())
+        model.setFocus(left, a)
+        model.setLayout(left, LayoutMode.splitTree)
+        model.setLayout(right, LayoutMode.splitTree)
+        model.setActiveOutput(left)
+        model.applyAction(left, action)
+        check model.activeOutput == left
+        check model.outputs[left].focusedWindow == b
+        model.applyAction(left, action)
+        check model.activeOutput == (if crosses: right else: left)
+        check model.outputs[left].focusedWindow == b
+        if crosses:
+          # An empty tree must not hold the focus either.
+          model.applyAction(right, PolicyAction.focusColumnPrevious)
+          check model.activeOutput == left
+        model.validate()
+
+  test "focus-left and focus-right step through columns outside trees":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 900, height: 600))
+    let a = model.addWindow(output, caps(), SizeConstraints())
+    let b = model.addWindow(output, caps(), SizeConstraints())
+    model.setFocus(output, a)
+    model.applyAction(output, PolicyAction.treeFocusRight)
+    check model.outputs[output].focusedWindow == b
+    model.applyAction(output, PolicyAction.treeFocusLeft)
+    check model.outputs[output].focusedWindow == a

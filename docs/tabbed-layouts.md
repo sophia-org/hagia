@@ -23,8 +23,10 @@ Triad. `split-tree-focus-parent/child` and
 `split-tree-focus-next-sibling/prev-sibling` navigate the topology.
 
 The ordinary spatial focus actions choose tree behavior in these layouts.
-`focus-left/right/up/down` and `move-window-left/right/up/down` are also explicit
-tree actions. Grouping and ungrouping operate on the active layout's tree.
+`focus-column-first/last` go to the leftmost and rightmost cell. At the edge,
+`focus-column-prev/next` go on to the adjacent output, as in the other layouts.
+`focus-left/right` are the same as `focus-column-prev/next` in every layout.
+`focus-up/down` and `move-window-left/right/up/down` are explicit tree actions. Grouping and ungrouping operate on the active layout's tree.
 Checkpoint version 5 retains tree state and validates topology before restore;
 version 4 is accepted with initially empty tree state.
 

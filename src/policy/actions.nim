@@ -518,16 +518,10 @@ proc applyAction*(model: var PolicyModel, output: OutputId, action: PolicyAction
     model.setLayout(output, LayoutMode.monocle)
   of PolicyAction.selectVerticalScrollerLayout:
     model.setLayout(output, LayoutMode.verticalScroller)
-  of PolicyAction.focusColumnNext:
-    if model.tabLayoutActive(output):
-      model.tabTreeCommand(output, TabTreeCommand.focusRight)
-    else:
-      model.focusColumnRelative(output, 1)
-  of PolicyAction.focusColumnPrevious:
-    if model.tabLayoutActive(output):
-      model.tabTreeCommand(output, TabTreeCommand.focusLeft)
-    else:
-      model.focusColumnRelative(output, -1)
+  of PolicyAction.focusColumnNext, PolicyAction.treeFocusRight:
+    model.focusColumnRelative(output, 1)
+  of PolicyAction.focusColumnPrevious, PolicyAction.treeFocusLeft:
+    model.focusColumnRelative(output, -1)
   of PolicyAction.focusWindowBelow:
     if model.tabLayoutActive(output):
       model.tabTreeCommand(output, TabTreeCommand.focusDown)
@@ -649,14 +643,10 @@ proc applyAction*(model: var PolicyModel, output: OutputId, action: PolicyAction
     model.tabTreeCommand(output, TabTreeCommand.focusChild)
   of PolicyAction.frameResizeLeft:
     model.tabTreeCommand(output, TabTreeCommand.resizeLeft)
-  of PolicyAction.treeFocusLeft:
-    model.tabTreeCommand(output, TabTreeCommand.focusLeft)
   of PolicyAction.treeMoveLeft:
     model.tabTreeCommand(output, TabTreeCommand.moveLeft)
   of PolicyAction.frameResizeRight:
     model.tabTreeCommand(output, TabTreeCommand.resizeRight)
-  of PolicyAction.treeFocusRight:
-    model.tabTreeCommand(output, TabTreeCommand.focusRight)
   of PolicyAction.treeMoveRight:
     model.tabTreeCommand(output, TabTreeCommand.moveRight)
   of PolicyAction.frameResizeUp:

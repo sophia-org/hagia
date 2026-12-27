@@ -524,6 +524,23 @@ proc tabTreeCommand*(
         break
       branch = parent
       parent = n.parent
+  of TabTreeCommand.focusFirst, TabTreeCommand.focusLast:
+    # Only a horizontal split has a left and a right end. Elsewhere the
+    # selected child stands for the whole column.
+    var target = tree.root
+    while tree.node(target).mode != TabTreeMode.leaf:
+      let n = tree.node(target)
+      target =
+        if n.mode != TabTreeMode.horizontal:
+          n.selectedChild
+        elif command == TabTreeCommand.focusFirst:
+          n.children[0]
+        else:
+          n.children[^1]
+    tree.focused = target
+    let window = tree.representative(target)
+    if window != nullWindowId:
+      tree.selectWindow(window)
   of TabTreeCommand.group, TabTreeCommand.ungroup:
     if current == nullWindowId:
       return

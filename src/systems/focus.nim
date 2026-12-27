@@ -1,9 +1,9 @@
 import std/[options, sequtils, sets, tables]
 
-import ../types/[core, model]
+import ../types/[core, model, tab_tree]
 import ../policy/entity_store
 import ../state/[queries, values]
-import ../entities/[focus_ops, group_ops, output_ops]
+import ../entities/[focus_ops, group_ops, output_ops, tab_tree_ops]
 
 import ./[placement]
 
@@ -125,6 +125,16 @@ proc focusColumnRelative*(model: var PolicyModel, outputId: OutputId, delta: int
   ## which walks every window in order regardless of where it sits.
   if outputId notin model.outputs:
     fail("focus output does not exist")
+  if model.tabLayoutActive(outputId):
+    model.syncTabTrees()
+    let view = model.outputs[outputId].activeView
+    let before = model.tabTrees[view].focused
+    model.tabTreeCommand(
+      outputId, if delta > 0: TabTreeCommand.focusRight else: TabTreeCommand.focusLeft
+    )
+    if model.tabTrees[view].focused == before:
+      model.handOffToAdjacent(outputId, delta)
+    return
   let columns = model.visibleColumns(outputId)
   if columns.len == 0:
     # Nothing here to step between, but the displays either side are still

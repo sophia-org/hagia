@@ -70,6 +70,8 @@ type
     splitRight
     splitUp
     splitDown
+    focusFirst
+    focusLast
 
   TabTreePlacement* = object
     window*: WindowId
