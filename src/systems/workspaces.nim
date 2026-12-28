@@ -140,6 +140,12 @@ proc reconcilePolicySettings*(model: var PolicyModel) =
   for viewId in model.views.ids:
     if model.views[viewId].layout notin model.settings.layoutCycle:
       model.views[viewId].layout = model.settings.layoutCycle[0]
+  # A dynamic workspace whose number the profile now takes is that workspace.
+  if model.settings.workspaceAssignments.len == 0:
+    for tagId in model.tags.ids:
+      if model.tags[tagId].kind == TagKind.dynamic and
+          model.tags[tagId].slot <= uint32(model.settings.viewCount):
+        model.tags[tagId].kind = TagKind.profile
   let outputs = model.outputOrder
   for outputId in outputs:
     # An empty view takes the profile's master area. One with windows keeps the

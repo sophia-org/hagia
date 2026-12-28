@@ -1980,6 +1980,32 @@ suite "Hagia private policy model":
       Rect(x: 350, y: 200, width: 300, height: 300)
     model.validate()
 
+  test "a dynamic workspace whose number the profile takes becomes that workspace":
+    var model = initPolicyModel()
+    model.settings.viewCount = 3
+    let left = model.addOutput(Rect(width: 1000, height: 700))
+    let right = model.addOutput(Rect(x: 1000, width: 1000, height: 700))
+    model.reconcilePolicySettings()
+    let workspace = model.addDynamicWorkspace(right, "mail")
+    let window = model.addWindow(right, focusableCapabilities(), SizeConstraints())
+    check model.windowTagIds(window) == model.viewTagIds(workspace)
+
+    model.settings.viewCount = 4
+    model.reconcilePolicySettings()
+    for _ in 0 ..< 3:
+      for output in [left, right]:
+        model.ensureViewCount(output, 4)
+    check model.outputs[left].views.len == 4
+    check model.outputs[right].views.len == 4
+    check model.profileViewForSlot(right, 4) == workspace
+    model.validate()
+
+    model.removeOutput(right, left)
+    check model.outputs[left].views.len == 4
+    check model.windowTagIds(window) ==
+      model.viewTagIds(model.profileViewForSlot(left, 4))
+    model.validate()
+
 suite "Sophia snapshot adapter":
   test "trusted launch classification places only the first surface admission":
     let output = SnapshotOutput(output: 10, generation: 1, width: 1000, height: 700)
