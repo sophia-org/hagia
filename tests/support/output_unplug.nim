@@ -209,6 +209,94 @@ suite "monitors that go and come":
     check model.slots(left) == @[1'u32, 2, 3, 4, 5, 6, 7, 9]
     model.validate()
 
+  test "the workspace in use goes on where the windows go":
+    for assigned in [true, false]:
+      for alone in [true, false]:
+        checkpoint("assigned=" & $assigned & " alone=" & $alone)
+        let bounds = Rect(width: 1000, height: 700)
+        var model =
+          if assigned:
+            fullModel([1'u64, 1, 1, 2, 2, 2])
+          else:
+            initPolicyModel()
+        let stays = model.addOutput(bounds, 1)
+        let goes = model.addOutput(bounds, 2)
+        var own = nullWindowId
+        if not alone:
+          own = model.addWindow(stays, focusableCapabilities(), SizeConstraints())
+          model.setFocus(stays, own)
+        let before = model.shownSlot(stays)
+        if not assigned:
+          model.ensureViewCount(goes, 3)
+          model.activateView(goes, model.profileViewForSlot(goes, 3))
+        let used = model.shownSlot(goes)
+        let first = model.addWindow(goes, focusableCapabilities(), SizeConstraints())
+        let second = model.addWindow(goes, focusableCapabilities(), SizeConstraints())
+        model.setFocus(goes, second)
+        model.setFocus(goes, first)
+        check used != before
+        model.removeOutput(goes, stays)
+        model.validate()
+        check model.shownSlot(stays) == used
+        check model.activeOutput == stays
+        check model.outputs[stays].focusedWindow == first
+        # What the survivor showed is hidden now and as it was.
+        if not alone:
+          check before in model.slots(stays)
+          check own in model.outputs[stays].focusHistory
+          check model.windowTagMask(own) == tagForSlot(before)
+
+  test "a number both monitors have stays shown with the windows of both":
+    let bounds = Rect(width: 1000, height: 700)
+    var model = initPolicyModel()
+    let stays = model.addOutput(bounds)
+    let goes = model.addOutput(bounds)
+    model.ensureViewCount(stays, 3)
+    model.ensureViewCount(goes, 3)
+    model.activateView(goes, model.profileViewForSlot(goes, 2))
+    let window = model.addWindow(goes, focusableCapabilities(), SizeConstraints())
+    model.setFocus(goes, window)
+    model.removeOutput(goes, stays)
+    model.validate()
+    check model.slots(stays) == @[1'u32, 2, 3]
+    check model.shownSlot(stays) == 2
+    check model.outputs[stays].focusedWindow == window
+
+  test "an empty workspace in use does not replace what the survivor shows":
+    var model = fullModel([1'u64, 1, 1, 2, 2, 2])
+    let bounds = Rect(width: 1000, height: 700)
+    let stays = model.addOutput(bounds, 1)
+    let goes = model.addOutput(bounds, 2)
+    let window = model.addWindow(stays, focusableCapabilities(), SizeConstraints())
+    model.setFocus(stays, window)
+    model.setActiveOutput(goes)
+    let before = model.shownSlot(stays)
+    model.removeOutput(goes, stays)
+    model.validate()
+    check model.shownSlot(stays) == before
+    check model.activeOutput == stays
+    check model.outputs[stays].focusedWindow == window
+
+  test "a monitor that was not in use changes nothing on the survivor":
+    for occupied in [true, false]:
+      checkpoint("occupied=" & $occupied)
+      var model = fullModel([1'u64, 1, 1, 2, 2, 2])
+      let bounds = Rect(width: 1000, height: 700)
+      let stays = model.addOutput(bounds, 1)
+      let goes = model.addOutput(bounds, 2)
+      let other = model.addWindow(goes, focusableCapabilities(), SizeConstraints())
+      model.setFocus(goes, other)
+      var window = nullWindowId
+      if occupied:
+        window = model.addWindow(stays, focusableCapabilities(), SizeConstraints())
+        model.setFocus(stays, window)
+      model.setActiveOutput(stays)
+      let before = model.shownSlot(stays)
+      model.removeOutput(goes, stays)
+      model.validate()
+      check model.shownSlot(stays) == before
+      check model.outputs[stays].focusedWindow == window
+
   test "a floating window stays inside the monitor it moves to":
     var model = initPolicyModel()
     let left = model.addOutput(Rect(width: 1000, height: 700))

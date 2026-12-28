@@ -4,7 +4,7 @@ import ../types/[core, model]
 import ../policy/entity_store
 import ../state/[id_gen, queries, values]
 
-import ./[tag_ops, view_ops, window_ops, workspace_assignment]
+import ./[focus_ops, tag_ops, view_ops, window_ops, workspace_assignment]
 
 ## Output lifecycle and focus assignment.
 
@@ -81,10 +81,20 @@ proc lowestSlot(model: PolicyModel, viewId: ViewId): uint32 =
 
 proc removeOutput*(model: var PolicyModel, id, fallback: OutputId) =
   ## Everything on it goes to `fallback` for good. Nothing remembers the way
-  ## back.
+  ## back. If it was in use, `fallback` shows its workspace, unless that one is
+  ## empty.
   if id == fallback or id notin model.outputs or fallback notin model.outputs:
     fail("output migration is invalid")
   let removed = model.outputs[id]
+  let inUse = model.viewTagIds(removed.activeView)
+  var shown = nullViewId
+  if model.activeOutput == id and (
+    removed.focusedWindow != nullWindowId or
+    model.windowOrder.anyIt(
+      model.windows[it].homeOutput == id and model.windowTagIds(it).intersects(inUse)
+    )
+  ):
+    shown = removed.activeView
   model.outputs.del(id)
   model.outputOrder.keepItIf(it != id)
   for windowId in model.windowOrder:
@@ -98,14 +108,25 @@ proc removeOutput*(model: var PolicyModel, id, fallback: OutputId) =
     # Without assignments every output has its own view of a number. The one
     # of the fallback shows the windows of both.
     let tags = model.viewTagIds(viewId)
-    if tags.len == 1 and
-        model.profileViewForSlot(fallback, model.tags[tags[0]].slot) != nullViewId:
+    let same =
+      if tags.len == 1:
+        model.profileViewForSlot(fallback, model.tags[tags[0]].slot)
+      else:
+        nullViewId
+    if same != nullViewId:
+      if shown == viewId:
+        shown = same
       model.removeView(viewId)
     else:
       model.outputs[fallback].views.add(viewId)
   let order = model.outputs[fallback].views.mapIt((model.lowestSlot(it), it))
   model.outputs[fallback].views = order.sortedByIt(it[0]).mapIt(it[1])
-  if model.outputs[fallback].focusedWindow == nullWindowId and
+  if shown != nullViewId:
+    model.outputs[fallback].activeView = shown
+    model.outputs[fallback].focusedWindow = nullWindowId
+    if removed.focusedWindow != nullWindowId:
+      model.setFocus(fallback, removed.focusedWindow)
+  elif model.outputs[fallback].focusedWindow == nullWindowId and
       removed.focusedWindow != nullWindowId and
       model.windowTagIds(removed.focusedWindow).intersects(
         model.viewTagIds(model.outputs[fallback].activeView)

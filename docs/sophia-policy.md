@@ -55,13 +55,16 @@ A click cannot be redirected to the globally active monitor. Keyboard numbered
 workspace actions select the current owner and focus it in one proposal.
 
 When a monitor goes, a surviving one takes all its workspaces and windows at
-once, for good. A monitor that comes, also one that was there before, shows an
-empty workspace and takes no window and no focus. With assignments that is the
-lowest configured one for its key that has no window and is shown nowhere, else
-a new number up to 9, else the highest empty and hidden one of the nine, else a
-number from 10 on. The panel shows such a workspace, no number key reaches it,
-and it goes once it is empty and hidden. If no monitor was left, the active one
-of those that come takes the place of the last one with everything on it.
+once, for good. If the one that goes was the active one and its workspace has a
+window, the survivor shows that workspace and its focused window keeps the
+focus. Otherwise the survivor goes on showing its own. A monitor that comes,
+also one that was there before, shows an empty workspace and takes no window
+and no focus. With assignments that is the lowest configured one for its key
+that has no window and is shown nowhere, else a new number up to 9, else the
+highest empty and hidden one of the nine, else a number from 10 on. The panel
+shows such a workspace, no number key reaches it, and it goes once it is empty
+and hidden. If no monitor was left, the active one of those that come takes the
+place of the last one with everything on it.
 
 The checkpoint retains output keys and assignments. The stable key can
 rebind a new output handle. Legacy schema 4–17 checkpoints are still
