@@ -243,7 +243,7 @@ proc moveFocusedToViewSlot*(model: var PolicyModel, outputId: OutputId, slot: in
     let window = model.outputs[outputId].focusedWindow
     if window == nullWindowId:
       return
-    model.adoptWindowOutput(window, owner)
+    model.adoptWindowOutput(window, owner, model.views[view].preferredOutput)
     model.setWindowTagIds(window, model.viewTagIds(view))
     model.setActiveOutput(owner)
     model.activateView(owner, view)
@@ -268,7 +268,7 @@ proc placeWindowInViewSlot*(
     let (owner, view) = model.workspaceHost(slot)
     if owner == nullOutputId:
       fail("launch workspace has no live host")
-    model.adoptWindowOutput(windowId, owner)
+    model.adoptWindowOutput(windowId, owner, model.views[view].preferredOutput)
     model.setWindowTagIds(windowId, model.viewTagIds(view))
     return
   if windowId notin model.windows or outputId notin model.outputs or slot < 1 or

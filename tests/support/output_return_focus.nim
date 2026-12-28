@@ -152,3 +152,52 @@ suite "output return focus custody":
       if gone == "moved":
         check window notin model.outputs[leftOwner].focusHistory
       model.validate()
+
+  test "a window sent to a workspace while a monitor is away returns with it":
+    # The window's own workspace, the one it is sent to, and that one's monitor.
+    for (index, target, key) in [(1'u32, 4, 2'u64), (2'u32, 2, 1'u64)]:
+      var adapter = initPolicyAdapter(assignedCandidate())
+      let left =
+        SnapshotOutput(output: 1, generation: 1, policyKey: 1, width: 1000, height: 700)
+      var right =
+        SnapshotOutput(output: 2, generation: 1, policyKey: 2, width: 1000, height: 700)
+      # A second window shares each monitor, so none is alone by accident.
+      var scene = snapshot(
+        1, @[left, right], @[surface(1, 1), surface(2, 2), surface(3, 1), surface(4, 2)]
+      )
+      adapter.reconcile(scene)
+      let window = adapter.logicalWindow(index, 1).get()
+
+      scene.generation = 2
+      scene.outputs = @[right]
+      scene.activeOutput = 2
+      for row in scene.surfaces.mitems:
+        row.currentOutput = 0
+      adapter.reconcile(scene)
+      var show = workspaceAction(scene, (if index == 1: 1 else: 4))
+      show.affectedOutputs = @[2'u64]
+      adapter.applyCause(show)
+      scene.generation = 3
+      scene.outputs[0].focusIndex = index
+      scene.outputs[0].focusGeneration = 1
+      adapter.reconcile(scene)
+      var move = show
+      move.sceneGeneration = 3
+      move.cause.action = target.moveToViewAction().raw()
+      adapter.applyCause(move)
+
+      scene.generation = 4
+      right.focusIndex = 0
+      right.focusGeneration = 0
+      var back = left
+      back.generation = 2
+      scene.outputs = @[back, right]
+      scene.activeOutput = 1
+      adapter.reconcile(scene)
+      let model = adapter.model()
+      let owner = adapter.logicalOutput(key).get()
+      check model.window(window).get().homeOutput == owner
+      check model.outputs[owner].views.anyIt(
+        model.windowTagIds(window).intersects(model.viewTagIds(it))
+      )
+      model.validate()
