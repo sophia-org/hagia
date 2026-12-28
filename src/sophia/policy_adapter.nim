@@ -1131,9 +1131,9 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
   var liveOutputs = initHashSet[OutputHandle]()
   var liveLogical = initHashSet[OutputId]()
   var liveKeys = initHashSet[uint64]()
+  var returned = initHashSet[OutputId]()
   let assigned = adapter.model.settings.workspaceAssignments.len > 0
   var oldActive = adapter.activeOutputToLogical
-  var oldDormant = adapter.dormantOutputToLogical
   var nextActive = initTable[OutputHandle, OutputId]()
   var nextRaw = initTable[uint64, OutputId]()
   for output in snapshot.outputs:
@@ -1154,7 +1154,7 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
         if logical != nullOutputId:
           fail("live output affinity is ambiguous")
         logical = id
-    for handle, id in oldDormant.pairs:
+    for handle, id in adapter.dormantOutputToLogical.pairs:
       let key = adapter.model.affinities[id].policyKey
       if (assigned and key != 0 and key == output.policyKey) or
           (handle == current and (not assigned or key == 0)):
@@ -1171,6 +1171,7 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
     elif dormant.isSome:
       adapter.model.restoreOutput(logical, output.bounds())
       adapter.dormantOutputToLogical.del(dormant.get())
+      returned.incl(logical)
     else:
       adapter.model.updateOutput(logical, output.bounds())
     if assigned:
@@ -1357,7 +1358,9 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
   for output in snapshot.outputs:
     if output.focusGeneration == 0:
       let logical = adapter.outputToLogical[output.output]
-      if logical notin removalFocusOutputs:
+      # Sophia has no focus yet for an output that just returned; the model
+      # restored the one it had.
+      if logical notin removalFocusOutputs and logical notin returned:
         adapter.model.clearFocus(logical)
       continue
     let key = surfaceKey(output.focusIndex, output.focusGeneration)

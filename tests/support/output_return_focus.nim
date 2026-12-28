@@ -81,3 +81,74 @@ suite "output return focus custody":
       check returning notin
         adapter.model().outputs[adapter.logicalOutput(10).get()].focusHistory
       adapter.model().validate()
+
+  test "the first of two monitors returns with its window and the focus it had":
+    # What happened to the focused window while its monitor was away.
+    for gone in ["kept", "closed", "closed with the return", "moved"]:
+      checkpoint(gone)
+      var adapter = initPolicyAdapter(assignedCandidate())
+      var left =
+        SnapshotOutput(output: 1, generation: 1, policyKey: 1, width: 1000, height: 700)
+      var right =
+        SnapshotOutput(output: 2, generation: 1, policyKey: 2, width: 1000, height: 700)
+      left.focusIndex = 1
+      left.focusGeneration = 1
+      var scene = snapshot(1, @[left, right], @[surface(1, 1)])
+      adapter.reconcile(scene)
+      let leftOwner = adapter.logicalOutput(1).get()
+      let rightOwner = adapter.logicalOutput(2).get()
+      let window = adapter.logicalWindow(1, 1).get()
+
+      # Alone, the right monitor takes the number the left one had.
+      scene.generation = 2
+      right.output = 1
+      right.generation = 2
+      scene.outputs = @[right]
+      scene.surfaces[0].currentOutput = 0
+      adapter.reconcile(scene)
+      check adapter.logicalOutput(1).get() == rightOwner
+      case gone
+      of "closed":
+        scene.generation = 3
+        scene.surfaces.setLen(0)
+        adapter.reconcile(scene)
+      of "moved":
+        # Its workspace is shown there, and the window sent to one of the
+        # monitor that stayed.
+        var show = workspaceAction(scene, 1)
+        show.affectedOutputs = @[1'u64]
+        adapter.applyCause(show)
+        scene.generation = 3
+        scene.surfaces[0].currentOutput = 1
+        scene.outputs[0].focusIndex = 1
+        scene.outputs[0].focusGeneration = 1
+        adapter.reconcile(scene)
+        var move = workspaceAction(scene, 4)
+        move.affectedOutputs = @[1'u64]
+        move.cause.action = 4.moveToViewAction().raw()
+        adapter.applyCause(move)
+        scene.surfaces[0].currentOutput = 0
+        scene.outputs[0].focusIndex = 0
+        scene.outputs[0].focusGeneration = 0
+      else:
+        discard
+
+      scene.generation = 4
+      left.generation = 3
+      left.focusIndex = 0
+      left.focusGeneration = 0
+      right.output = 2
+      scene.outputs = @[left, right]
+      if gone == "closed with the return":
+        scene.surfaces.setLen(0)
+      adapter.reconcile(scene)
+
+      let model = adapter.model()
+      check adapter.logicalOutput(1).get() == leftOwner
+      check adapter.logicalOutput(2).get() == rightOwner
+      check model.outputs[leftOwner].focusedWindow ==
+        (if gone == "kept": window else: nullWindowId)
+      check model.window(window).isSome == (gone in ["kept", "moved"])
+      if gone == "moved":
+        check window notin model.outputs[leftOwner].focusHistory
+      model.validate()
