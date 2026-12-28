@@ -54,15 +54,24 @@ exact runtime output/generation independently from affected-output coverage.
 A click cannot be redirected to the globally active monitor. Keyboard numbered
 workspace actions select the current owner and focus it in one proposal.
 
-Checkpoint schema 18 retains output keys and assignments. The stable key can
-rebind a new output handle; unplug keeps the preferred owner while existing
-fallback migration hosts the views. Legacy schema 4–17 checkpoints are still
+When a monitor goes, a surviving one takes all its workspaces and windows at
+once, for good. A monitor that comes, also one that was there before, shows an
+empty workspace and takes no window and no focus. With assignments that is the
+lowest configured one for its key that has no window and is shown nowhere, else
+a new number up to 9, else the highest empty and hidden one of the nine, else a
+number from 10 on. The panel shows such a workspace, no number key reaches it,
+and it goes once it is empty and hidden. If no monitor was left, the active one
+of those that come takes the place of the last one with everything on it.
+
+The checkpoint retains output keys and assignments. The stable key can
+rebind a new output handle. Legacy schema 4–17 checkpoints are still
 readable. Enabling assignments remaps unambiguous local ordinal views and their
 window/scratchpad membership together, preserving ViewIds, window IDs, layout,
 cameras and focus. Ambiguous memberships or dynamic-slot collisions refuse the
 speculative candidate. Established assignments cannot silently change on reload.
 An absent cold-start output is dormant, not synthesized. Dynamic assigned
-workspaces reserve configured numbers and use remaining numbers up to 9.
+workspaces reserve configured numbers and use the remaining numbers up to 9.
+Only a monitor that finds no empty workspace goes on from 10.
 
 DP-1 can own 1–3 and DP-2 4–6 using keys 1 and 2. These are WM profile settings,
 not Lom behavior. Set `policy-key` in each Sophia `output.named` entry and keep

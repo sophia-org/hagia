@@ -2,7 +2,7 @@ import std/[options, sets]
 
 import ../types/[core, model]
 import ../policy/entity_store
-import ../state/[id_gen, queries, values]
+import ../state/[queries, values]
 import ../entities/[focus_ops, output_ops, tag_ops, view_ops, workspace_assignment]
 
 import ./placement
@@ -243,7 +243,7 @@ proc moveFocusedToViewSlot*(model: var PolicyModel, outputId: OutputId, slot: in
     let window = model.outputs[outputId].focusedWindow
     if window == nullWindowId:
       return
-    model.adoptWindowOutput(window, owner, model.views[view].preferredOutput)
+    model.adoptWindowOutput(window, owner)
     model.setWindowTagIds(window, model.viewTagIds(view))
     model.setActiveOutput(owner)
     model.activateView(owner, view)
@@ -268,7 +268,7 @@ proc placeWindowInViewSlot*(
     let (owner, view) = model.workspaceHost(slot)
     if owner == nullOutputId:
       fail("launch workspace has no live host")
-    model.adoptWindowOutput(windowId, owner, model.views[view].preferredOutput)
+    model.adoptWindowOutput(windowId, owner)
     model.setWindowTagIds(windowId, model.viewTagIds(view))
     return
   if windowId notin model.windows or outputId notin model.outputs or slot < 1 or
@@ -289,7 +289,5 @@ proc addDynamicWorkspace*(
   let slot = model.nextDynamicWorkspaceSlot()
   if slot == 0 or (model.settings.workspaceAssignments.len > 0 and slot > 9):
     fail("dynamic workspace slots are exhausted")
-  let tagId = TagId(nextRaw(model.counters.tags, "tag"))
-  model.tags[tagId] = TagData(id: tagId, slot: slot, kind: TagKind.dynamic, name: name)
-  result = model.addView(outputId, [tagId])
+  result = model.addDynamicView(outputId, slot, name)
   model.activateView(outputId, result)

@@ -40,4 +40,4 @@ suite "directional output policy checkpoint and reload":
     payload["settings"].delete("arrowCrossesOutputs")
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-18\n" & $payload)
     check restored.model().settings.arrowCrossesOutputs
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")

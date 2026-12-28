@@ -1,4 +1,4 @@
-import std/[algorithm, json, jsonutils, options, sets, strutils, tables]
+import std/[algorithm, json, jsonutils, options, sequtils, sets, strutils, tables]
 
 import ../types/actions
 import ../types/config_values
@@ -43,7 +43,6 @@ type
     launchTokenCounter: uint64
     launchEpoch: uint64
     outputLaunchTokens: HashSet[uint64]
-    dormantOutputToLogical: Table[OutputHandle, OutputId]
     logicalToOutput: Table[OutputId, OutputHandle]
     surfaceFacts: Table[WindowId, SnapshotSurface]
     # Last emitted maximize bit, promoted with the candidate on commit. An
@@ -111,8 +110,6 @@ type
     windowTags: seq[TagRelationDto]
     viewTags: seq[TagRelationDto]
     minimizedOrder: seq[uint32]
-    affinities: seq[OutputAffinity]
-    affinityOrder: seq[uint32]
     scratchpadOrder: seq[uint32]
     scratchpadRestore: seq[ScratchpadRestoreDto]
     namedScratchpads: seq[NamedScratchpadDto]
@@ -122,7 +119,6 @@ type
     scratchpadTag: uint32
     surfaces: seq[SurfaceDto]
     activeOutputs: seq[OutputDto]
-    dormantOutputs: seq[OutputDto]
 
 proc applyPolicyCandidate*(adapter: var PolicyAdapter, candidate: AuthorityCandidate)
 
@@ -196,8 +192,7 @@ proc applyPolicyCandidate*(adapter: var PolicyAdapter, candidate: AuthorityCandi
   prepared.applyPolicyCandidate(candidate)
   if adapter.model.settings.workspaceAssignments.len > 0 and
       adapter.model.settings.workspaceAssignments !=
-      prepared.settings.workspaceAssignments and
-      (adapter.model.outputOrder.len > 0 or adapter.model.affinityOrder.len > 0):
+      prepared.settings.workspaceAssignments and adapter.model.outputOrder.len > 0:
     fail("changing established workspace assignments requires an explicit migration")
   prepared.reconcilePolicySettings()
   prepared.clearOverview()
@@ -215,8 +210,6 @@ proc clone*(adapter: PolicyAdapter): PolicyAdapter =
     result.outputToLogical[key] = value
   for key, value in adapter.activeOutputToLogical.pairs:
     result.activeOutputToLogical[key] = value
-  for key, value in adapter.dormantOutputToLogical.pairs:
-    result.dormantOutputToLogical[key] = value
   for key, value in adapter.logicalToOutput.pairs:
     result.logicalToOutput[key] = value
   for key, value in adapter.surfaceFacts.pairs:
@@ -256,9 +249,7 @@ proc destinationKey(destination: LaunchDestination): string =
     result.add($int(tag))
 
 proc liveLogicalOutputs(adapter: PolicyAdapter): HashSet[OutputId] =
-  ## Only outputs a live handle currently maps to. A dormant output stays in
-  ## the model so its windows can return to it, but a launch must not be placed
-  ## somewhere the operator cannot see.
+  ## A launch must not be placed somewhere the operator cannot see.
   for logical in adapter.activeOutputToLogical.values:
     result.incl(logical)
 
@@ -414,7 +405,7 @@ proc hasWindows*(adapter: PolicyAdapter): bool =
   adapter.model.windowOrder.len > 0
 
 proc checkpointDto(adapter: PolicyAdapter): CheckpointV4Dto =
-  result.schema = 21
+  result.schema = 22
   for view, tree in adapter.model.tabTrees:
     result.tabTrees.add(TabTreeDto(view: uint32(view), tree: tree))
   result.tabTrees.sort(
@@ -464,9 +455,6 @@ proc checkpointDto(adapter: PolicyAdapter): CheckpointV4Dto =
     result.viewTags.add(relation)
   for id in adapter.model.minimizedOrder:
     result.minimizedOrder.add(uint32(id))
-  for id in adapter.model.affinityOrder:
-    result.affinities.add(adapter.model.affinities[id])
-    result.affinityOrder.add(uint32(id))
   for id in adapter.model.scratchpadOrder:
     result.scratchpadOrder.add(uint32(id))
     result.scratchpadRestore.add(
@@ -517,19 +505,9 @@ proc checkpointDto(adapter: PolicyAdapter): CheckpointV4Dto =
     proc(left, right: OutputDto): int =
       cmp(left.logical, right.logical)
   )
-  for handle, logical in adapter.dormantOutputToLogical.pairs:
-    result.dormantOutputs.add(
-      OutputDto(
-        output: handle.output, generation: handle.generation, logical: uint32(logical)
-      )
-    )
-  result.dormantOutputs.sort(
-    proc(left, right: OutputDto): int =
-      cmp(left.logical, right.logical)
-  )
 
 proc checkpointPayload*(adapter: PolicyAdapter): string =
-  "HAGIA-POLICY-CHECKPOINT-21\n" & $adapter.checkpointDto().toJson()
+  "HAGIA-POLICY-CHECKPOINT-22\n" & $adapter.checkpointDto().toJson()
 
 proc migratedProportion(percent: int): JsonNode =
   ## A checkpointed percentage as the proportion the percent resolver produced
@@ -548,10 +526,11 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
   # Version 15 predates uniform gaps and explicit tiling struts, and version
   # 16 stated column widths and their defaults as integer percentages, before
   # proportions and fixed pixels. Version 19 predates tile weights, and
-  # version 20 kept one master area for every view.
+  # version 20 kept one master area for every view. Version 21 remembered
+  # where the workspaces of an unplugged output had been.
   # Each migrates forward by filling the fields it could not have written.
-  var version = 21
-  for legacy in [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]:
+  var version = 22
+  for legacy in [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]:
     if payload.startsWith("HAGIA-POLICY-CHECKPOINT-" & $legacy & "\n"):
       version = legacy
   let prefix = "HAGIA-POLICY-CHECKPOINT-" & $version & "\n"
@@ -742,8 +721,16 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
       node["settings"]["workspaceAssignments"] = newJArray()
       for output in node["outputs"]:
         output["policyKey"] = %0
-      for affinity in node["affinities"]:
-        affinity["policyKey"] = %0
+    if version <= 21:
+      for field in ["affinities", "affinityOrder", "dormantOutputs"]:
+        if node.hasKey(field):
+          node.delete(field)
+      if node["counters"].hasKey("disconnects"):
+        node["counters"].delete("disconnects")
+      for table in ["windows", "columns", "views"]:
+        for entry in node[table]:
+          if entry.hasKey("preferredOutput"):
+            entry.delete("preferredOutput")
     dto = node.jsonTo(CheckpointV4Dto)
   except CatchableError:
     fail("policy checkpoint payload is malformed")
@@ -803,12 +790,6 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
     result.model.groupOfWindow[WindowId(relation.window)] = GroupId(relation.group)
   result.model.visibleScratchpad = WindowId(dto.visibleScratchpad)
   result.model.scratchpadTag = TagId(dto.scratchpadTag)
-  if dto.affinities.len != dto.affinityOrder.len:
-    fail("policy checkpoint affinity records diverged")
-  for index, raw in dto.affinityOrder:
-    let id = OutputId(raw)
-    result.model.affinities[id] = dto.affinities[index]
-    result.model.affinityOrder.add(id)
   for surface in dto.surfaces:
     let window = WindowId(surface.window)
     result.surfaceToWindow[surface.key] = window
@@ -821,10 +802,6 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
     result.activeOutputToLogical[handle] = logical
     result.outputToLogical[output.output] = logical
     result.logicalToOutput[logical] = handle
-  for output in dto.dormantOutputs:
-    result.dormantOutputToLogical[
-      (output: output.output, generation: output.generation)
-    ] = OutputId(output.logical)
   result.model.validate()
   if result.surfaceToWindow.len > maxSurfaces or
       result.surfaceToWindow.len != result.windowToSurface.len or
@@ -834,9 +811,7 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
       result.activeOutputToLogical.len > maxOutputs or
       result.activeOutputToLogical.len != result.outputToLogical.len or
       result.activeOutputToLogical.len != result.logicalToOutput.len or
-      result.activeOutputToLogical.len != result.model.outputs.len or
-      result.dormantOutputToLogical.len > maxOutputAffinities or
-      result.dormantOutputToLogical.len != result.model.affinities.len:
+      result.activeOutputToLogical.len != result.model.outputs.len:
     fail("policy checkpoint exceeds bounded identities")
   for key, window in result.surfaceToWindow.pairs:
     if window notin result.model.windows or window notin result.windowToSurface or
@@ -852,22 +827,10 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
         result.logicalToOutput[output] != handle or
         result.outputToLogical.getOrDefault(handle.output) != output:
       fail("policy checkpoint active output indexes diverged")
-  for handle, output in result.dormantOutputToLogical.pairs:
-    if output notin result.model.affinities or output in result.logicalToOutput:
-      fail("policy checkpoint dormant output indexes diverged")
   for rawOutput, output in result.outputToLogical.pairs:
     if output notin result.logicalToOutput or
         result.logicalToOutput[output].output != rawOutput:
       fail("policy checkpoint raw output indexes diverged")
-  for output in result.model.affinityOrder:
-    var found = false
-    for _, dormantOutput in result.dormantOutputToLogical.pairs:
-      if dormantOutput == output:
-        if found:
-          fail("policy checkpoint dormant output is ambiguous")
-        found = true
-    if not found:
-      fail("policy checkpoint output affinity has no opaque handle")
 
 proc targetOutputAction*(
     adapter: var PolicyAdapter, request: ProjectionRequest
@@ -1112,6 +1075,18 @@ proc applyCause*(adapter: var PolicyAdapter, request: ProjectionRequest) =
     )
   )
 
+proc knownOutput(
+    adapter: PolicyAdapter, output: SnapshotOutput, assigned: bool
+): OutputId =
+  result = nullOutputId
+  for handle, id in adapter.activeOutputToLogical.pairs:
+    let key = adapter.model.outputs[id].policyKey
+    if (assigned and key != 0 and key == output.policyKey) or
+        (handle == output.handle() and (not assigned or key == 0)):
+      if result != nullOutputId:
+        fail("live output identity is ambiguous")
+      result = id
+
 ## Reconcile only complete Sophia snapshots. The policy model never observes a
 ## partial transfer or stores a Sophia identity in its own entity tables.
 proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
@@ -1131,56 +1106,61 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
   var liveOutputs = initHashSet[OutputHandle]()
   var liveLogical = initHashSet[OutputId]()
   var liveKeys = initHashSet[uint64]()
-  var returned = initHashSet[OutputId]()
   let assigned = adapter.model.settings.workspaceAssignments.len > 0
-  var oldActive = adapter.activeOutputToLogical
+  # No monitor of before is left: the active one takes the place of the last
+  # active one, with all it held.
+  let heir =
+    if established and
+        snapshot.outputs.allIt(adapter.knownOutput(it, assigned) == nullOutputId):
+      adapter.model.activeOutput
+    else:
+      nullOutputId
   var nextActive = initTable[OutputHandle, OutputId]()
   var nextRaw = initTable[uint64, OutputId]()
+  proc policyKey(output: SnapshotOutput): uint64 =
+    if assigned: output.policyKey else: 0
+
+  var fallback = nullOutputId
+  var liveRaw = initHashSet[uint64]()
   for output in snapshot.outputs:
     let current = output.handle()
-    if current in liveOutputs or output.output in nextRaw:
+    if current in liveOutputs or liveRaw.containsOrIncl(output.output):
       fail("snapshot repeats an output")
     liveOutputs.incl(current)
     if assigned:
       if output.policyKey == 0 or output.policyKey in liveKeys:
         fail("assigned snapshot requires unique output policy keys")
       liveKeys.incl(output.policyKey)
-    var logical = nullOutputId
-    var dormant = none(OutputHandle)
-    for handle, id in oldActive.pairs:
-      let key = adapter.model.outputs[id].policyKey
-      if (assigned and key != 0 and key == output.policyKey) or
-          (handle == current and (not assigned or key == 0)):
-        if logical != nullOutputId:
-          fail("live output affinity is ambiguous")
-        logical = id
-    for handle, id in adapter.dormantOutputToLogical.pairs:
-      let key = adapter.model.affinities[id].policyKey
-      if (assigned and key != 0 and key == output.policyKey) or
-          (handle == current and (not assigned or key == 0)):
-        if logical != nullOutputId:
-          fail("saved output affinity is ambiguous")
-        logical = id
-        dormant = some(handle)
+    var logical = adapter.knownOutput(output, assigned)
+    if logical == nullOutputId and output.output == snapshot.activeOutput:
+      logical = heir
     if logical in liveLogical:
       fail("two outputs claim the same policy owner")
     if logical == nullOutputId:
-      logical = adapter.model.addOutput(
-        output.bounds(), (if assigned: output.policyKey else: 0)
-      )
-    elif dormant.isSome:
-      adapter.model.restoreOutput(logical, output.bounds())
-      adapter.dormantOutputToLogical.del(dormant.get())
-      returned.incl(logical)
+      continue
+    if logical == heir:
+      adapter.model.replaceOutput(logical, output.bounds(), policyKey(output))
     else:
       adapter.model.updateOutput(logical, output.bounds())
     if assigned:
       adapter.model.bindOutputPolicyKey(logical, output.policyKey)
-    adapter.model.ensureViewCount(logical, adapter.model.settings.viewCount)
     liveLogical.incl(logical)
     nextActive[current] = logical
+    if fallback == nullOutputId:
+      fallback = logical
+  for (_, logical) in previousActive:
+    if logical notin liveLogical:
+      adapter.model.removeOutput(logical, fallback)
+      adapter.logicalToOutput.del(logical)
+  # The others are settled now, so one that comes sees which workspaces are free.
+  for output in snapshot.outputs:
+    let current = output.handle()
+    if current notin nextActive:
+      nextActive[current] = adapter.model.addOutput(output.bounds(), policyKey(output))
+    let logical = nextActive[current]
     nextRaw[output.output] = logical
     adapter.logicalToOutput[logical] = current
+    adapter.model.ensureViewCount(logical, adapter.model.settings.viewCount)
   adapter.activeOutputToLogical = nextActive
   adapter.outputToLogical = nextRaw
   if snapshot.activeOutput notin adapter.outputToLogical:
@@ -1208,25 +1188,6 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
     launchClassifications[
       surfaceKey(classification.surfaceIndex, classification.surfaceGeneration)
     ] = classification.classification
-
-  let fallback = adapter.outputToLogical[snapshot.outputs[0].output]
-  for item in previousActive:
-    let (output, logical) = item
-    if logical in liveLogical:
-      continue
-    let evicted = adapter.model.removeOutput(logical, fallback)
-    adapter.dormantOutputToLogical[output] = logical
-    if output.output in adapter.outputToLogical and
-        adapter.outputToLogical[output.output] == logical:
-      adapter.outputToLogical.del(output.output)
-    adapter.logicalToOutput.del(logical)
-    if evicted.isSome:
-      var evictedHandles: seq[OutputHandle]
-      for handle, dormantLogical in adapter.dormantOutputToLogical.pairs:
-        if dormantLogical == evicted.get():
-          evictedHandles.add(handle)
-      for handle in evictedHandles:
-        adapter.dormantOutputToLogical.del(handle)
 
   var liveSurfaces = initHashSet[uint64]()
   for surface in snapshot.surfaces:
@@ -1358,9 +1319,7 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
   for output in snapshot.outputs:
     if output.focusGeneration == 0:
       let logical = adapter.outputToLogical[output.output]
-      # Sophia has no focus yet for an output that just returned; the model
-      # restored the one it had.
-      if logical notin removalFocusOutputs and logical notin returned:
+      if logical notin removalFocusOutputs:
         adapter.model.clearFocus(logical)
       continue
     let key = surfaceKey(output.focusIndex, output.focusGeneration)
@@ -1591,9 +1550,7 @@ proc projection*(
     result.outputs.add(projection)
 
     let outputState = adapter.model.outputs[logical.output]
-    # Migrated views retained for a disconnected output affinity remain model
-    # state, not extra public profile slots on the fallback output.
-    for index in 0 ..< min(outputState.views.len, 9):
+    for index in 0 ..< min(outputState.views.len, maxIndicatorsPerOutput):
       let viewId = outputState.views[index]
       var stateBits = 0'u16
       if viewId == outputState.activeView:

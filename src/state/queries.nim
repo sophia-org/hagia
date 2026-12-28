@@ -41,12 +41,6 @@ proc view*(model: PolicyModel, id: ViewId): Option[ViewData] =
   else:
     none(ViewData)
 
-proc affinity*(model: PolicyModel, id: OutputId): Option[OutputAffinity] =
-  if id in model.affinities:
-    some(model.affinities[id])
-  else:
-    none(OutputAffinity)
-
 proc windowTagIds*(model: PolicyModel, id: WindowId): seq[TagId] =
   if id in model.windowTags:
     model.windowTags[id]

@@ -14,6 +14,7 @@ import types/config_values
 import ./support/wire/types/wm_files
 import ./support/wire/types/wm_file_bodies
 import support/file_requests
+import entities/tab_tree_ops
 import policy/actions
 import policy/entity_store
 import policy/projection
@@ -926,52 +927,9 @@ suite "Hagia private policy model":
     let window =
       model.addWindow(secondOutput, focusableCapabilities(), SizeConstraints())
 
-    discard model.removeOutput(secondOutput, firstOutput)
+    model.removeOutput(secondOutput, firstOutput)
     check model.outputIds() == @[firstOutput]
     check model.window(window).get().homeOutput == firstOutput
-    check model.window(window).get().preferredOutput == secondOutput
-    check model.affinity(secondOutput).isSome
-
-    model.restoreOutput(secondOutput, Rect(x: 1000, width: 1000, height: 700))
-    check model.outputIds() == @[firstOutput, secondOutput]
-    check model.window(window).get().homeOutput == secondOutput
-    check model.affinity(secondOutput).isNone
-    model.validate()
-
-  test "a floating window stays inside its output when that moves, shrinks or goes":
-    var model = initPolicyModel()
-    let left = model.addOutput(Rect(width: 1000, height: 700))
-    let right = model.addOutput(Rect(x: 1000, width: 2000, height: 1400))
-    let window = model.addWindow(right, focusableCapabilities(), SizeConstraints())
-    model.windows[window].floating = true
-    model.windows[window].floatingGeometry =
-      Rect(x: 1100, y: 100, width: 400, height: 300)
-    model.updateOutput(right, Rect(x: 1000, width: 1600, height: 1200))
-    check model.windows[window].floatingGeometry ==
-      Rect(x: 1100, y: 100, width: 400, height: 300)
-    model.updateOutput(right, Rect(width: 300, height: 1200))
-    check model.windows[window].floatingGeometry == Rect(
-      y: 450, width: 300, height: 300
-    )
-    model.validate()
-    model.windows[window].floatingGeometry = Rect(y: 900, width: 300, height: 300)
-    discard model.removeOutput(right, left)
-    check model.windows[window].floatingGeometry ==
-      Rect(x: 350, y: 200, width: 300, height: 300)
-    model.validate()
-
-  test "output affinities evict the oldest record deterministically":
-    var model = initPolicyModel()
-    let fallback = model.addOutput(Rect(width: 1000, height: 700))
-    var oldest = nullOutputId
-    for index in 0 .. maxOutputAffinities:
-      let output =
-        model.addOutput(Rect(x: int32(index + 1) * 1000, width: 1000, height: 700))
-      if index == 0:
-        oldest = output
-      discard model.removeOutput(output, fallback)
-    check model.affinity(oldest).isNone
-    check model.affinityOrder.len == maxOutputAffinities
     model.validate()
 
   test "output focus, grouping, presentation, and bounded history reduce privately":
@@ -1481,7 +1439,7 @@ suite "Hagia private policy model":
     payload["views"][1]["masterCount"] = %3
     payload["views"][1]["masterRatio"] = toJson(scaleFromRatio(70, 100))
     let restored =
-      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-21\n" & $payload).model()
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-22\n" & $payload).model()
     let ids = restored.outputs[restored.outputIds()[0]].views
     check restored.views[ids[0]].masterCount == 1
     check restored.views[ids[1]].masterCount == 3
@@ -2000,6 +1958,28 @@ suite "Hagia private policy model":
     check model.views[second].layout == LayoutMode.monocle
     model.validate()
 
+  test "a floating window stays inside its output when that moves, shrinks or goes":
+    var model = initPolicyModel()
+    let left = model.addOutput(Rect(width: 1000, height: 700))
+    let right = model.addOutput(Rect(x: 1000, width: 2000, height: 1400))
+    let window = model.addWindow(right, focusableCapabilities(), SizeConstraints())
+    model.windows[window].floating = true
+    model.windows[window].floatingGeometry =
+      Rect(x: 1100, y: 100, width: 400, height: 300)
+    model.updateOutput(right, Rect(x: 1000, width: 1600, height: 1200))
+    check model.windows[window].floatingGeometry ==
+      Rect(x: 1100, y: 100, width: 400, height: 300)
+    model.updateOutput(right, Rect(width: 300, height: 1200))
+    check model.windows[window].floatingGeometry == Rect(
+      y: 450, width: 300, height: 300
+    )
+    model.validate()
+    model.windows[window].floatingGeometry = Rect(y: 900, width: 300, height: 300)
+    model.removeOutput(right, left)
+    check model.windows[window].floatingGeometry ==
+      Rect(x: 350, y: 200, width: 300, height: 300)
+    model.validate()
+
 suite "Sophia snapshot adapter":
   test "trusted launch classification places only the first surface admission":
     let output = SnapshotOutput(output: 10, generation: 1, width: 1000, height: 700)
@@ -2196,23 +2176,6 @@ suite "Sophia snapshot adapter":
         ),
       )
 
-  test "an exact output generation restores its logical affinity":
-    let first = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)
-    let second =
-      SnapshotOutput(output: 20, generation: 4, x: 800, width: 800, height: 600)
-    var adapter = initPolicyAdapter()
-    adapter.reconcile(snapshot(1, @[first, second], @[surface(1, 10), surface(2, 20)]))
-    let logical = adapter.logicalOutput(20).get()
-
-    adapter.reconcile(snapshot(2, @[first], @[surface(1, 10), surface(2, 10)]))
-    check adapter.logicalOutput(20).isNone
-    check adapter.model().affinity(logical).isSome
-
-    adapter.reconcile(snapshot(3, @[first, second], @[surface(1, 10), surface(2, 20)]))
-    check adapter.logicalOutput(20) == some(logical)
-    check adapter.model().affinity(logical).isNone
-    adapter.model().validate()
-
   test "a reused raw output id with a new generation gets a new logical id":
     let first = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)
     let oldSecond =
@@ -2230,7 +2193,6 @@ suite "Sophia snapshot adapter":
       snapshot(3, @[first, newSecond], @[surface(1, 10), surface(2, 20)])
     adapter.reconcile(returnedScene)
     check adapter.logicalOutput(20).get() != oldLogical
-    check adapter.model().affinity(oldLogical).isSome
     let request = ProjectionRequest(
       connectionEpoch: 7,
       requestId: 9,
@@ -2281,11 +2243,11 @@ suite "Sophia snapshot adapter":
       ]:
         view.delete(field)
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-11\n" & $payload)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
     var corrupt = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     corrupt["views"][0]["openingOffset"] = %int64(low(int32))
     expect PolicyStateError:
-      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-21\n" & $corrupt)
+      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-22\n" & $corrupt)
 
   test "a private checkpoint remains a candidate until complete reconciliation":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)
@@ -2407,9 +2369,9 @@ suite "Sophia snapshot adapter":
     # restore path accepts, otherwise the dump describes something the running
     # session would never load.
     let printed = loaded.get().checkpointPayload().dumpCheckpointJson()
-    check parseJson(printed)["schema"].getInt() == 21
+    check parseJson(printed)["schema"].getInt() == 22
     let reparsed =
-      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-21\n" & $parseJson(printed))
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-22\n" & $parseJson(printed))
     check reparsed.logicalWindow(1, 1) == logicalWindow
 
     writeFile(path, "not a checkpoint")
@@ -2840,7 +2802,7 @@ suite "tab checkpoint compatibility":
       viewNode.delete("viewportOffsetY")
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-4\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
 
   test "version 8 migrates forward, a maximized column becoming a flagged one":
     ## Version 8 stored "maximized" as a width, so the width the column had
@@ -2862,7 +2824,7 @@ suite "tab checkpoint compatibility":
 
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-8\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
     let migrated = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     for columnNode in migrated["columns"]:
       check columnNode["fullWidth"].getBool()
@@ -2891,7 +2853,7 @@ suite "tab checkpoint compatibility":
 
       let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-7\n" & $payload)
       check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-21\n")
+      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
 
   test "version 5 migrates forward, its trees gaining an empty preselect":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)
@@ -2996,7 +2958,7 @@ proc workspaceAction(
     result.cause.output = output
     result.cause.outputGeneration = 1
 
-include support/output_return_focus
+include support/output_unplug
 
 suite "configured global workspace ownership":
   test "DP2 click and keyboard target the owning output independently of active output":
@@ -3041,7 +3003,7 @@ suite "configured global workspace ownership":
       discard session.prepare(scene, stale, 2)
     check session.committedAdapter().checkpointPayload() == original
 
-  test "checkpoint survives reversed handles and unplug replug with stable view identity":
+  test "checkpoint survives reversed handles and an unplug with stable view identity":
     var adapter = initPolicyAdapter(assignedCandidate())
     var scene = assignedScene(1)
     adapter.reconcile(scene)
@@ -3060,15 +3022,15 @@ suite "configured global workspace ownership":
     scene.generation = 3
     scene.outputs.setLen(1)
     adapter.reconcile(scene)
-    check adapter.model().affinity(right).isSome
     check savedViews.allIt(it in adapter.model().outputs[left].views)
     scene.generation = 4
     scene.outputs.add(
       SnapshotOutput(output: 99, generation: 9, policyKey: 2, width: 1000, height: 700)
     )
     adapter.reconcile(scene)
-    check adapter.logicalOutput(99).get() == right
-    check adapter.model().outputs[right].views == savedViews
+    let back = adapter.logicalOutput(99).get()
+    check back notin [left, right]
+    check adapter.model().outputs[back].views == @[savedViews[0]]
     adapter.model().validate()
 
   test "cold single monitor keeps its global numbers and duplicate keys refuse":

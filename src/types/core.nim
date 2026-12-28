@@ -54,7 +54,6 @@ type
 
   IdCounters* = object
     windows*, columns*, views*, outputs*, tags*, groups*: uint32
-    disconnects*: uint64
 
 const
   nullWindowId* = WindowId(0)

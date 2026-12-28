@@ -1,12 +1,42 @@
-import std/[options, sequtils, tables]
+import std/[algorithm, sequtils, tables]
 
 import ../types/[core, model]
 import ../policy/entity_store
 import ../state/[id_gen, queries, values]
 
-import ./[tag_ops, view_ops, window_ops]
+import ./[tag_ops, view_ops, window_ops, workspace_assignment]
 
-## Output lifecycle, focus assignment, and reconnect affinity.
+## Output lifecycle and focus assignment.
+
+proc freeWorkspace(model: PolicyModel, number: int): ViewId =
+  ## The view of this workspace if no window is on it and no output shows it.
+  let (host, view) = model.workspaceHost(number)
+  if host != nullOutputId and model.outputs[host].activeView != view and
+      not model.workspaceOccupied(model.viewTagIds(view)[0]): view else: nullViewId
+
+proc openEmptyWorkspace(model: var PolicyModel, id: OutputId, key: uint64): ViewId =
+  ## What an assigned output shows when it comes. It takes no window, and no
+  ## workspace that another output shows.
+  result = nullViewId
+  for slot in model.settings.assignedSlots(key):
+    if model.workspaceHost(int(slot))[0] == nullOutputId:
+      return model.addView(id, [model.profileTag(slot)])
+    result = model.freeWorkspace(int(slot))
+    if result != nullViewId:
+      break
+  if result == nullViewId:
+    let unused = model.nextDynamicWorkspaceSlot()
+    if unused notin 1'u32 .. 9'u32:
+      for number in countdown(9, 1):
+        result = model.freeWorkspace(number)
+        if result != nullViewId:
+          break
+    if result == nullViewId:
+      # Past 9 no number key reaches it. It goes once it is empty and hidden.
+      return model.addDynamicView(id, unused)
+  for host in model.outputOrder:
+    model.outputs[host].views.keepItIf(it != result)
+  model.outputs[id].views.add(result)
 
 proc addOutput*(model: var PolicyModel, bounds: Rect, policyKey = 0'u64): OutputId =
   if bounds.width <= 0 or bounds.height <= 0:
@@ -14,16 +44,11 @@ proc addOutput*(model: var PolicyModel, bounds: Rect, policyKey = 0'u64): Output
   result = model.allocateOutputId()
   model.outputs[result] = OutputData(id: result, bounds: bounds, policyKey: policyKey)
   model.outputOrder.add(result)
-  var first = 1'u32
-  if model.settings.workspaceAssignments.len > 0:
-    first = 0
-    for assignment in model.settings.workspaceAssignments:
-      if assignment.outputKey == policyKey and
-          (first == 0 or uint32(assignment.number) < first):
-        first = uint32(assignment.number)
-    if first == 0:
-      fail("output has no configured workspace assignment")
-  let viewId = model.addView(result, [model.profileTag(first)])
+  let viewId =
+    if model.settings.workspaceAssignments.len > 0:
+      model.openEmptyWorkspace(result, policyKey)
+    else:
+      model.addView(result, [model.profileTag(1)])
   model.outputs[result].activeView = viewId
   if model.activeOutput == nullOutputId:
     model.activeOutput = result
@@ -43,48 +68,25 @@ proc updateOutput*(model: var PolicyModel, id: OutputId, bounds: Rect) =
     if model.windows[windowId].homeOutput == id:
       model.keepFloatingInside(windowId)
 
-proc forgetAffinity(model: var PolicyModel, id: OutputId) =
-  if id notin model.affinities:
-    return
-  for viewId in model.affinities[id].views:
-    if viewId in model.views and model.views[viewId].preferredOutput == id:
-      for outputId in model.outputOrder:
-        if viewId in model.outputs[outputId].views:
-          model.views[viewId].preferredOutput = outputId
-          break
-  for windowId in model.windowOrder:
-    if model.windows[windowId].preferredOutput == id:
-      model.windows[windowId].preferredOutput = model.windows[windowId].homeOutput
-  for columnId in model.columnOrder:
-    if model.columns[columnId].preferredOutput == id:
-      model.columns[columnId].preferredOutput = model.columns[columnId].homeOutput
-  model.affinities.del(id)
-  model.affinityOrder.keepItIf(it != id)
+proc replaceOutput*(
+    model: var PolicyModel, id: OutputId, bounds: Rect, policyKey: uint64
+) =
+  ## Another monitor takes the place of this one, with all it holds.
+  model.updateOutput(id, bounds)
+  if model.outputs[id].policyKey != 0:
+    model.outputs[id].policyKey = policyKey
 
-proc removeOutput*(model: var PolicyModel, id, fallback: OutputId): Option[OutputId] =
+proc lowestSlot(model: PolicyModel, viewId: ViewId): uint32 =
+  model.viewTagIds(viewId).mapIt(model.tags[it].slot).min()
+
+proc removeOutput*(model: var PolicyModel, id, fallback: OutputId) =
+  ## Everything on it goes to `fallback` for good. Nothing remembers the way
+  ## back.
   if id == fallback or id notin model.outputs or fallback notin model.outputs:
     fail("output migration is invalid")
   let removed = model.outputs[id]
-  if model.counters.disconnects == high(uint64):
-    fail("output disconnect order is exhausted")
-  inc model.counters.disconnects
-  model.affinities[id] = OutputAffinity(
-    output: id,
-    policyKey: removed.policyKey,
-    views: removed.views,
-    activeView: removed.activeView,
-    focusedWindow: removed.focusedWindow,
-    disconnectedOrder: model.counters.disconnects,
-  )
-  model.affinityOrder.keepItIf(it != id)
-  model.affinityOrder.add(id)
-  let fallbackView = model.outputs[fallback].activeView
-  if model.settings.workspaceAssignments.len == 0:
-    model.viewTags[fallbackView] =
-      model.viewTagIds(fallbackView).unionTags(model.viewTagIds(removed.activeView))
-  for viewId in removed.views:
-    if viewId notin model.outputs[fallback].views:
-      model.outputs[fallback].views.add(viewId)
+  model.outputs.del(id)
+  model.outputOrder.keepItIf(it != id)
   for windowId in model.windowOrder:
     if model.windows[windowId].homeOutput == id:
       model.windows[windowId].homeOutput = fallback
@@ -92,72 +94,23 @@ proc removeOutput*(model: var PolicyModel, id, fallback: OutputId): Option[Outpu
   for columnId in model.columnOrder:
     if model.columns[columnId].homeOutput == id:
       model.columns[columnId].homeOutput = fallback
+  for viewId in removed.views:
+    # Without assignments every output has its own view of a number. The one
+    # of the fallback shows the windows of both.
+    let tags = model.viewTagIds(viewId)
+    if tags.len == 1 and
+        model.profileViewForSlot(fallback, model.tags[tags[0]].slot) != nullViewId:
+      model.removeView(viewId)
+    else:
+      model.outputs[fallback].views.add(viewId)
+  let order = model.outputs[fallback].views.mapIt((model.lowestSlot(it), it))
+  model.outputs[fallback].views = order.sortedByIt(it[0]).mapIt(it[1])
   if model.outputs[fallback].focusedWindow == nullWindowId and
-      removed.focusedWindow != nullWindowId:
+      removed.focusedWindow != nullWindowId and
+      model.windowTagIds(removed.focusedWindow).intersects(
+        model.viewTagIds(model.outputs[fallback].activeView)
+      ):
     model.outputs[fallback].focusedWindow = removed.focusedWindow
-  model.outputs.del(id)
-  model.outputOrder.keepItIf(it != id)
   if model.activeOutput == id:
     model.activeOutput = fallback
-  if model.affinityOrder.len > maxOutputAffinities:
-    result = some(model.affinityOrder[0])
-    model.forgetAffinity(result.get())
-
-proc restoreOutput*(model: var PolicyModel, id: OutputId, bounds: Rect) =
-  if bounds.width <= 0 or bounds.height <= 0:
-    fail("output bounds must be positive")
-  if id in model.outputs or id notin model.affinities:
-    fail("output affinity cannot be restored")
-  let saved = model.affinities[id]
-  var views: seq[ViewId]
-  for viewId in saved.views:
-    if viewId notin model.views or model.views[viewId].preferredOutput != id:
-      continue
-    for outputId in model.outputOrder:
-      model.outputs[outputId].views.keepItIf(it != viewId)
-    views.add(viewId)
-  for outputId in model.outputOrder:
-    if model.outputs[outputId].activeView notin model.outputs[outputId].views:
-      if model.outputs[outputId].views.len == 0:
-        fail("restored output left its fallback without a view")
-      model.outputs[outputId].activeView = model.outputs[outputId].views[0]
-      model.outputs[outputId].focusedWindow = nullWindowId
-  if views.len == 0:
-    views.add(model.createView(id, [model.profileTag(1)]))
-  let activeView =
-    if saved.activeView in views:
-      saved.activeView
-    else:
-      views[0]
-  model.outputs[id] = OutputData(
-    id: id,
-    policyKey: saved.policyKey,
-    bounds: bounds,
-    views: views,
-    activeView: activeView,
-  )
-  model.outputOrder.add(id)
-  for windowId in model.windowOrder:
-    if model.windows[windowId].preferredOutput == id:
-      model.windows[windowId].homeOutput = id
-      model.keepFloatingInside(windowId)
-  for columnId in model.columnOrder:
-    if model.columns[columnId].preferredOutput == id:
-      model.columns[columnId].homeOutput = id
-  # A migrated window may have been focused on its fallback. Once it returns,
-  # that output no longer owns either its current focus or its history entry.
-  # Keep the order of the windows that still belong to each surviving output.
-  for outputId in model.outputOrder:
-    if outputId == id:
-      continue
-    model.outputs[outputId].focusHistory.keepItIf(model.windows[it].homeOutput != id)
-    let currentFocus = model.outputs[outputId].focusedWindow
-    if currentFocus != nullWindowId and model.windows[currentFocus].homeOutput == id:
-      model.outputs[outputId].focusedWindow = nullWindowId
-  let focus = saved.focusedWindow
-  if focus in model.windows and model.windows[focus].homeOutput == id and
-      model.windows[focus].capabilities.focusable and not model.windows[focus].minimized and
-      model.windowTagIds(focus).intersects(model.viewTagIds(activeView)):
-    model.outputs[id].focusedWindow = focus
-  model.affinities.del(id)
-  model.affinityOrder.keepItIf(it != id)
+  discard model.pruneDynamicWorkspaces()

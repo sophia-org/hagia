@@ -225,3 +225,4 @@ const
   projectionIndicatorSize* = 64
   projectionOutputStatusSize* = 48
   maxIndicators* = 256
+  maxIndicatorsPerOutput* = 32

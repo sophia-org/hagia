@@ -4,7 +4,7 @@ import ../types/[core, model]
 import ../policy/entity_store
 import ../state/[id_gen, queries, values]
 
-import ./tag_ops
+import ./[tag_ops, workspace_assignment]
 
 ## View lifecycle over an output's ordered view list.
 
@@ -15,7 +15,6 @@ proc createView*(
   result = model.allocateViewId()
   model.views[result] = ViewData(
     id: result,
-    preferredOutput: outputId,
     layout: model.settings.layoutCycle[0],
     masterCount: model.settings.masterCount,
     masterRatio: model.settings.masterRatio,
@@ -51,6 +50,13 @@ proc addView*(
   result = model.createView(outputId, tags)
   model.outputs[outputId].views.add(result)
 
+proc addDynamicView*(
+    model: var PolicyModel, outputId: OutputId, slot: uint32, name = ""
+): ViewId =
+  let tagId = TagId(nextRaw(model.counters.tags, "tag"))
+  model.tags[tagId] = TagData(id: tagId, slot: slot, kind: TagKind.dynamic, name: name)
+  model.addView(outputId, [tagId])
+
 proc removeView*(model: var PolicyModel, viewId: ViewId) =
   if viewId notin model.views:
     return
@@ -58,12 +64,7 @@ proc removeView*(model: var PolicyModel, viewId: ViewId) =
     if model.outputs[outputId].activeView == viewId:
       fail("active configured view must be replaced before removal")
     model.outputs[outputId].views.keepItIf(it != viewId)
-  for outputId in model.affinityOrder:
-    model.affinities[outputId].views.keepItIf(it != viewId)
-    if model.affinities[outputId].activeView == viewId:
-      if model.affinities[outputId].views.len == 0:
-        fail("configured view removal detached an output affinity")
-      model.affinities[outputId].activeView = model.affinities[outputId].views[0]
+  model.tabTrees.del(viewId)
   model.viewTags.del(viewId)
   model.views.del(viewId)
 
@@ -73,7 +74,7 @@ proc ensureViewCount*(model: var PolicyModel, outputId: OutputId, count: int) =
   if model.settings.workspaceAssignments.len > 0:
     for assignment in model.settings.workspaceAssignments:
       if assignment.outputKey == model.outputs[outputId].policyKey and
-          model.profileViewForSlot(outputId, uint32(assignment.number)) == nullViewId:
+          model.workspaceHost(assignment.number)[0] == nullOutputId:
         discard model.addView(outputId, [model.profileTag(uint32(assignment.number))])
     return
   for slot in 1'u32 .. uint32(count):

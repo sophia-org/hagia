@@ -80,7 +80,6 @@ type
   WindowData* = object
     id*: WindowId
     homeOutput*: OutputId
-    preferredOutput*: OutputId
     column*: ColumnId
     kind*: WindowKind
     parent*: WindowId
@@ -103,7 +102,6 @@ type
   ColumnData* = object
     id*: ColumnId
     homeOutput*: OutputId
-    preferredOutput*: OutputId
     windows*: seq[WindowId]
     ## What this column asks for along the scrolling axis. A proportion
     ## rescales with the output; a fixed extent does not, which is the whole
@@ -123,7 +121,6 @@ type
 
   ViewData* = object
     id*: ViewId
-    preferredOutput*: OutputId
     layout*: LayoutMode
     ## This view's master area. The profile's values are where a view starts;
     ## the master keys and the width key change only the view on show.
@@ -246,14 +243,6 @@ type
     focusedWindow*: WindowId
     focusHistory*: seq[WindowId]
 
-  OutputAffinity* = object
-    output*: OutputId
-    policyKey*: uint64
-    views*: seq[ViewId]
-    activeView*: ViewId
-    focusedWindow*: WindowId
-    disconnectedOrder*: uint64
-
   GroupData* = object
     ## A set of windows a user cycles as one. Membership changes nothing about
     ## where a layout puts them; it changes which windows one key steps through,
@@ -329,8 +318,6 @@ type
     viewTags*: Table[ViewId, seq[TagId]]
     activeOutput*: OutputId
     minimizedOrder*: seq[WindowId]
-    affinities*: Table[OutputId, OutputAffinity]
-    affinityOrder*: seq[OutputId]
     scratchpadOrder*: seq[WindowId]
     scratchpadRestore*: Table[WindowId, ScratchpadRestoreData]
     namedScratchpads*: Table[ScratchpadSlotId, WindowId]
@@ -341,7 +328,6 @@ type
     counters*: IdCounters
 
 const
-  maxOutputAffinities* = 16
   maxFocusHistory* = 32
   ## Bounds the global recent-focus order across every output.
   maxRecentFocus* = 64

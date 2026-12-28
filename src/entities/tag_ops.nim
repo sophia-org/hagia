@@ -65,12 +65,7 @@ proc pruneDynamicWorkspaces*(model: var PolicyModel): seq[TagId] =
     for viewId in removedViews:
       for outputId in model.outputOrder:
         model.outputs[outputId].views.keepItIf(it != viewId)
-      for outputId in model.affinityOrder:
-        model.affinities[outputId].views.keepItIf(it != viewId)
-        if model.affinities[outputId].activeView == viewId:
-          if model.affinities[outputId].views.len == 0:
-            fail("dynamic workspace removal detached an output affinity")
-          model.affinities[outputId].activeView = model.affinities[outputId].views[0]
+      model.tabTrees.del(viewId)
       model.viewTags.del(viewId)
       model.views.del(viewId)
     model.tags.del(tagId)

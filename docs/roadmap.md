@@ -54,8 +54,8 @@ admission, loss, migration, generational return, an ordered action, timeout,
 stale/invalid rejection, and recovery after every noncommitted outcome.
 
 The retained freeze-profile policy now includes stable Hagia IDs, a shared nine-slot
-tag profile on every output, commit-aware multi-cycle reconciliation, bounded
-output affinity, hidden-surface admission, deterministic fixed-point scrolling
+tag profile on every output, commit-aware multi-cycle reconciliation,
+migration off a lost output, hidden-surface admission, deterministic fixed-point scrolling
 columns, and the complete checked-in focus, view, movement, state, layout, and
 size action surface. An executable profile gate requires every `policy:` target
 to resolve to Hagia's action catalog or the two Engine-owned pointer modes. The
@@ -97,7 +97,7 @@ physical input, and clean teardown.
   focus.
 - [x] Retain logical state across multiple request/outcome cycles.
 - [x] Model stale, invalid, timed-out, disconnect, and reconnect outcomes.
-- [x] Preserve output reconnect affinity rather than only migrating on removal.
+- [x] Migrate the workspaces of a removed output to a surviving one.
 
 ## Milestone 2: Public Protocol Alignment
 

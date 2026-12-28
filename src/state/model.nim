@@ -68,13 +68,6 @@ proc clone*(model: PolicyModel): PolicyModel =
       output.focusHistory.add(windowId)
     result.outputOrder.add(id)
     result.outputs[id] = output
-  for id in model.affinityOrder:
-    var affinity = model.affinities[id]
-    affinity.views = @[]
-    for viewId in model.affinities[id].views:
-      affinity.views.add(viewId)
-    result.affinityOrder.add(id)
-    result.affinities[id] = affinity
 
 proc transposedForVerticalScroller*(
     model: PolicyModel, outputId: OutputId
@@ -166,11 +159,6 @@ proc validate*(model: PolicyModel) =
       if output.policyKey in assignedKeys:
         fail("live output policy keys are ambiguous")
       assignedKeys.incl(output.policyKey)
-  for _, affinity in model.affinities.pairs:
-    if affinity.policyKey != 0:
-      if affinity.policyKey in assignedKeys:
-        fail("saved output policy keys are ambiguous")
-      assignedKeys.incl(affinity.policyKey)
   var seenLayouts = initHashSet[LayoutMode]()
   for layout in model.settings.layoutCycle:
     if layout in seenLayouts:
@@ -214,8 +202,7 @@ proc validate*(model: PolicyModel) =
       fail("policy output is invalid")
     for viewId in output.views:
       if viewId notin model.views or viewId in seenViews or
-          model.viewTagIds(viewId).len == 0 or
-          model.views[viewId].preferredOutput == nullOutputId:
+          model.viewTagIds(viewId).len == 0:
         fail("policy view is invalid")
       # A camera this far from any strip is a corrupt checkpoint. Raising here
       # is what makes the restore path discard it and start fresh, instead of
@@ -293,8 +280,7 @@ proc validate*(model: PolicyModel) =
   for windowId in model.windowOrder:
     let window = model.windows[windowId]
     if window.id != windowId or window.homeOutput notin model.outputs or
-        window.preferredOutput == nullOutputId or window.column notin model.columns or
-        model.windowTagIds(windowId).len == 0 or
+        window.column notin model.columns or model.windowTagIds(windowId).len == 0 or
         uint32(window.heightScale) < uint32(minimumScale) or
         uint32(window.tileWeight) notin uint32(minTileWeight) .. uint32(maxTileWeight):
       fail("policy window is invalid")
@@ -333,8 +319,7 @@ proc validate*(model: PolicyModel) =
   for columnId in model.columnOrder:
     let column = model.columns[columnId]
     if column.id != columnId or column.homeOutput notin model.outputs or
-        column.preferredOutput == nullOutputId or column.windows.len == 0 or
-        not column.width.isBoundedExtent():
+        column.windows.len == 0 or not column.width.isBoundedExtent():
       fail("policy column is invalid")
     for windowId in column.windows:
       if windowId notin model.windows or windowId in seenWindows or
@@ -412,23 +397,3 @@ proc validate*(model: PolicyModel) =
         not model.windows[windowId].minimized:
       fail("minimized history is invalid")
     seenMinimized.incl(windowId)
-  if model.affinityOrder.len != model.affinities.len or
-      model.affinityOrder.len > maxOutputAffinities:
-    fail("output affinities are invalid")
-  var seenAffinities = initHashSet[OutputId]()
-  var previousOrder = 0'u64
-  for outputId in model.affinityOrder:
-    if outputId in seenAffinities or outputId in model.outputs or
-        outputId notin model.affinities:
-      fail("output affinity identity is invalid")
-    let affinity = model.affinities[outputId]
-    if affinity.output != outputId or affinity.views.len == 0 or
-        affinity.disconnectedOrder <= previousOrder:
-      fail("output affinity record is invalid")
-    for viewId in affinity.views:
-      if viewId notin model.views:
-        fail("output affinity view is invalid")
-    seenAffinities.incl(outputId)
-    previousOrder = affinity.disconnectedOrder
-  if previousOrder > model.counters.disconnects:
-    fail("output disconnect counter is invalid")

@@ -26,8 +26,7 @@ proc insertColumnAt*(model: var PolicyModel, outputId: OutputId, index: int): Co
   let positions = model.outputColumnPositions(outputId)
   let bounded = max(0, min(index, positions.len))
   result = model.allocateColumnId()
-  model.columns[result] =
-    ColumnData(id: result, homeOutput: outputId, preferredOutput: outputId)
+  model.columns[result] = ColumnData(id: result, homeOutput: outputId)
   let at =
     if positions.len == 0:
       model.columnOrder.len

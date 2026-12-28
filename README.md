@@ -37,8 +37,8 @@ See [the environment contract](docs/environment.md).
 
 The policy surface: stable logical IDs, nine shared tag slots with
 output-local views, deterministic fixed-point scrolling columns, atomic
-cross-output movement, bounded focus and minimize histories, output reconnect
-affinity, scratchpads, window groups, optional focus-follows-mouse, and
+cross-output movement, bounded focus and minimize histories, migration
+of an unplugged output, scratchpads, window groups, optional focus-follows-mouse, and
 reduced pointer move/resize. Fifteen
 native layouts ship — the scroller pair, the tile family, grid and vertical
 grid, monocle, deck, spiral, mixed, and the tree family (frame-tree, Notion,

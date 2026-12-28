@@ -367,10 +367,9 @@ negotiation, complete snapshot assembly, projection phases, checkpoint writes,
 or session-operation boundaries. These hooks are inert without the explicit
 proof environment and never alter normal settlement semantics.
 
-The adapter retains at most sixteen dormant exact `(output, generation)`
-handles. The policy model stores only the corresponding logical affinity. Loss
-migrates views, columns, and windows to a surviving output; an exact return
-restores still-live preferred state. Reused opaque IDs with a new generation
+Loss of an output migrates its views, columns, and windows to a surviving one.
+Nothing remembers where they were, and an output that comes back is a new, empty
+one. Reused opaque IDs with a new generation
 receive new logical identities. An optional session-local checkpoint retains
 the private adapter/model candidate across a new Hagia process. It is
 size-bounded, written owner-only through a same-directory fsynced atomic

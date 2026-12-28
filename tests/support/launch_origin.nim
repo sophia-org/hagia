@@ -186,9 +186,8 @@ suite "launch origin":
     adapter.reconcile(admission)
     check adapter.logicalWindow(2, 1).isSome
 
-  test "a token naming an output that has gone dormant places ordinarily":
-    ## The model keeps a dormant output so its windows can return to it. A
-    ## launch must not be sent somewhere the operator cannot see, so the token
+  test "a token naming an unplugged output places ordinarily":
+    ## A launch must not be sent somewhere the operator cannot see. The token
     ## resolves to nothing and the window opens where it otherwise would have.
     var adapter = initPolicyAdapter()
     var both = originScene(1, @[toplevel(1, 20)])
@@ -198,7 +197,7 @@ suite "launch origin":
       adapter.projection(both, originRequest(1, 1, @[10'u64, 20'u64])).launchContexts
     let token = contexts.contextFor(1).get().token
 
-    # The second monitor is unplugged. Its windows migrate and it goes dormant.
+    # The second monitor is unplugged. Its windows migrate.
     var alone = snapshot(
       2,
       @[

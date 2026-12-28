@@ -9,18 +9,11 @@ import ../entities/window_ops
 ## window belongs, and calls the entity layer to record it.
 
 proc adoptWindowOutput*(
-    model: var PolicyModel,
-    windowId: WindowId,
-    outputId: OutputId,
-    owner: OutputId = nullOutputId,
+    model: var PolicyModel, windowId: WindowId, outputId: OutputId
 ) =
-  ## `owner` is the output the window returns to, when that is not the one that
-  ## shows it now: a workspace whose monitor is away is hosted by another.
   if windowId notin model.windows or outputId notin model.outputs:
     fail("window or output does not exist")
-  let preferred = if owner == nullOutputId: outputId else: owner
-  if model.windows[windowId].homeOutput == outputId and
-      (owner == nullOutputId or model.windows[windowId].preferredOutput == owner):
+  if model.windows[windowId].homeOutput == outputId:
     return
   for currentOutput in model.outputOrder:
     if model.outputs[currentOutput].focusedWindow == windowId:
@@ -29,17 +22,14 @@ proc adoptWindowOutput*(
   let source = model.windows[windowId].column
   if model.columns[source].windows.len == 1:
     model.columns[source].homeOutput = outputId
-    model.columns[source].preferredOutput = preferred
   else:
     let width = model.columns[source].width
     model.columns[source].windows.keepItIf(it != windowId)
     let target = model.addColumn(outputId)
-    model.columns[target].preferredOutput = preferred
     model.setColumnWidthExtent(target, width)
     model.columns[target].windows.add(windowId)
     model.windows[windowId].column = target
   model.windows[windowId].homeOutput = outputId
-  model.windows[windowId].preferredOutput = preferred
   model.clearWindowFloating(windowId)
   let activeView = model.outputs[outputId].activeView
   model.windowTags[windowId] =

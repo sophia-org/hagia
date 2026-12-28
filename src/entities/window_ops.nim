@@ -12,8 +12,7 @@ import ./[focus_ops, group_ops, recent_windows_ops, tag_ops]
 
 proc addColumn*(model: var PolicyModel, outputId: OutputId): ColumnId =
   result = model.allocateColumnId()
-  model.columns[result] =
-    ColumnData(id: result, homeOutput: outputId, preferredOutput: outputId)
+  model.columns[result] = ColumnData(id: result, homeOutput: outputId)
   model.columnOrder.add(result)
 
 proc addWindow*(
@@ -33,7 +32,6 @@ proc addWindow*(
   model.windows[result] = WindowData(
     id: result,
     homeOutput: homeOutput,
-    preferredOutput: homeOutput,
     column: column,
     heightScale: scaleOne,
     tileWeight: scaleOne,
@@ -208,9 +206,6 @@ proc removeWindow*(model: var PolicyModel, id: WindowId) =
     if model.outputs[outputId].focusedWindow == id:
       model.outputs[outputId].focusedWindow = nullWindowId
     model.outputs[outputId].focusHistory.keepItIf(it != id)
-  for outputId in model.affinityOrder:
-    if model.affinities[outputId].focusedWindow == id:
-      model.affinities[outputId].focusedWindow = nullWindowId
   discard model.pruneDynamicWorkspaces()
 
 proc updateWindowFacts*(

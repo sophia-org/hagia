@@ -27,7 +27,7 @@ proc bindOutputPolicyKey*(model: var PolicyModel, output: OutputId, key: uint64)
   var replacements = initTable[TagId, TagId]()
   for view in model.outputs[output].views:
     let tags = model.viewTagIds(view)
-    if model.views[view].preferredOutput != output or tags.len != 1:
+    if tags.len != 1:
       fail("legacy output workspace migration is ambiguous")
     let old = model.tags[tags[0]]
     if old.kind != TagKind.profile or old.slot < 1 or old.slot > uint32(slots.len):
@@ -64,8 +64,8 @@ proc bindOutputPolicyKey*(model: var PolicyModel, output: OutputId, key: uint64)
   model.outputs[output].policyKey = key
 
 proc workspaceHost*(model: PolicyModel, number: int): (OutputId, ViewId) =
-  ## The current host may be the fallback after unplug. Preferred ownership is
-  ## retained by the output affinity and restored when its configured key returns.
+  ## The host may be another output than the configured one: an unplugged
+  ## output leaves its workspaces to a survivor for good.
   for output in model.outputOrder:
     for view in model.outputs[output].views:
       let tags = model.viewTagIds(view)
