@@ -938,6 +938,28 @@ suite "Hagia private policy model":
     check model.affinity(secondOutput).isNone
     model.validate()
 
+  test "a floating window stays inside its output when that moves, shrinks or goes":
+    var model = initPolicyModel()
+    let left = model.addOutput(Rect(width: 1000, height: 700))
+    let right = model.addOutput(Rect(x: 1000, width: 2000, height: 1400))
+    let window = model.addWindow(right, focusableCapabilities(), SizeConstraints())
+    model.windows[window].floating = true
+    model.windows[window].floatingGeometry =
+      Rect(x: 1100, y: 100, width: 400, height: 300)
+    model.updateOutput(right, Rect(x: 1000, width: 1600, height: 1200))
+    check model.windows[window].floatingGeometry ==
+      Rect(x: 1100, y: 100, width: 400, height: 300)
+    model.updateOutput(right, Rect(width: 300, height: 1200))
+    check model.windows[window].floatingGeometry == Rect(
+      y: 450, width: 300, height: 300
+    )
+    model.validate()
+    model.windows[window].floatingGeometry = Rect(y: 900, width: 300, height: 300)
+    discard model.removeOutput(right, left)
+    check model.windows[window].floatingGeometry ==
+      Rect(x: 350, y: 200, width: 300, height: 300)
+    model.validate()
+
   test "output affinities evict the oldest record deterministically":
     var model = initPolicyModel()
     let fallback = model.addOutput(Rect(width: 1000, height: 700))

@@ -78,6 +78,7 @@ proc restoreScratchpad*(model: var PolicyModel, windowId: WindowId) =
   model.windowTags[windowId] = restore.tags
   model.windows[windowId].floating = restore.floating
   model.windows[windowId].floatingGeometry = restore.floatingGeometry
+  model.keepFloatingInside(windowId)
   model.windows[windowId].floatingIntent = restore.floatingIntent
   model.windows[windowId].fullscreen = restore.fullscreen
   model.windows[windowId].maximized = restore.maximized

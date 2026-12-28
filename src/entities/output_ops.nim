@@ -4,7 +4,7 @@ import ../types/[core, model]
 import ../policy/entity_store
 import ../state/[id_gen, queries, values]
 
-import ./[tag_ops, view_ops]
+import ./[tag_ops, view_ops, window_ops]
 
 ## Output lifecycle, focus assignment, and reconnect affinity.
 
@@ -39,6 +39,9 @@ proc updateOutput*(model: var PolicyModel, id: OutputId, bounds: Rect) =
   if id notin model.outputs:
     fail("output does not exist")
   model.outputs[id].bounds = bounds
+  for windowId in model.windowOrder:
+    if model.windows[windowId].homeOutput == id:
+      model.keepFloatingInside(windowId)
 
 proc forgetAffinity(model: var PolicyModel, id: OutputId) =
   if id notin model.affinities:
@@ -85,6 +88,7 @@ proc removeOutput*(model: var PolicyModel, id, fallback: OutputId): Option[Outpu
   for windowId in model.windowOrder:
     if model.windows[windowId].homeOutput == id:
       model.windows[windowId].homeOutput = fallback
+      model.keepFloatingInside(windowId)
   for columnId in model.columnOrder:
     if model.columns[columnId].homeOutput == id:
       model.columns[columnId].homeOutput = fallback
@@ -136,6 +140,7 @@ proc restoreOutput*(model: var PolicyModel, id: OutputId, bounds: Rect) =
   for windowId in model.windowOrder:
     if model.windows[windowId].preferredOutput == id:
       model.windows[windowId].homeOutput = id
+      model.keepFloatingInside(windowId)
   for columnId in model.columnOrder:
     if model.columns[columnId].preferredOutput == id:
       model.columns[columnId].homeOutput = id

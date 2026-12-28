@@ -234,6 +234,16 @@ proc clearWindowFloating*(model: var PolicyModel, windowId: WindowId) =
   model.windows[windowId].floatingGeometry = Rect()
   model.windows[windowId].floatingIntent = FloatingIntent.automatic
 
+proc keepFloatingInside*(model: var PolicyModel, windowId: WindowId) =
+  ## A floating window that its output no longer contains goes to the middle.
+  let window = model.windows[windowId]
+  let bounds = model.outputs[window.homeOutput].bounds
+  if window.floating and not bounds.contains(window.floatingGeometry):
+    model.windows[windowId].floatingGeometry = centeredGeometry(
+      bounds, window.constraints, window.floatingGeometry.width,
+      window.floatingGeometry.height,
+    )
+
 proc setWindowTransientGeometry*(
     model: var PolicyModel, windowId: WindowId, geometry: Rect
 ) =
