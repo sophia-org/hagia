@@ -224,6 +224,12 @@ incoming column, centers when the incoming adjacent pair cannot fit, and
 otherwise moves only enough to reveal focus. Single-column centering applies
 only when one column is visible. Repeating an unchanged projection is stable.
 
+When the active output changes views, it keeps focus if the window
+still belongs to the new view. Otherwise it restores the most recently
+focused eligible window before projecting the layout. That keeps the
+focus and the saved scroll position together when the operator returns
+from an empty view.
+
 New tiled columns are inserted after focus. Closing a freshly opened focused
 column restores its opening focus and camera until navigation clears that
 context. Ordinary close chooses a surviving member or adjacent column;

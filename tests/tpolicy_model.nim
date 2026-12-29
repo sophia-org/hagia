@@ -361,9 +361,10 @@ suite "Hagia private policy model":
     check model.output(output).get().focusedWindow == window
     model.activateViewSlot(output, 1)
     check model.eligibleWindows(output).len == 0
+    check model.output(output).get().focusedWindow == nullWindowId
     model.activateViewSlot(output, 2)
     check model.eligibleWindows(output) == @[window]
-    check model.output(output).get().focusedWindow == nullWindowId
+    check model.output(output).get().focusedWindow == window
     model.validate()
 
   test "tag views select ordered windows without changing their identities":

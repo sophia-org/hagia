@@ -26,8 +26,8 @@ proc activateView*(model: var PolicyModel, outputId: OutputId, viewId: ViewId) =
       )
     ):
       model.outputs[outputId].focusedWindow = nullWindowId
-  # Returning to a view must select its remembered focus before layout
-  # decides which tiled window receives edge-maximized geometry.
+  # Restore focus before layout so the saved camera and any edge expansion
+  # follow the same window.
   if changed and outputId == model.activeOutput and
       model.outputs[outputId].focusedWindow == nullWindowId:
     let eligible = model.eligibleWindows(outputId).toHashSet()
@@ -37,8 +37,7 @@ proc activateView*(model: var PolicyModel, outputId: OutputId, viewId: ViewId) =
         continue
       let window = model.window(remembered).get()
       if window.capabilities.focusable and not window.minimized:
-        if window.maximized:
-          model.setFocus(outputId, remembered)
+        model.setFocus(outputId, remembered)
         break
   discard model.pruneDynamicWorkspaces()
 

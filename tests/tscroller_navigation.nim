@@ -26,6 +26,27 @@ suite "Niri scrolling traces":
     for i in 0 .. 3:
       check model.commitCamera(output) == 1894
 
+  test "returning from an empty workspace restores the scrolled column and focus":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 640, height: 360))
+    model.ensureViewCount(output, 2)
+    var windows: seq[WindowId]
+    for i in 0 .. 2:
+      windows.add(model.addWindow(output, caps(), SizeConstraints()))
+      model.setFocus(output, windows[^1])
+      discard model.commitCamera(output)
+    let before = model.projectLayout([output], 8, 8)[0]
+    check before.placements[0].geometry.x < 0
+    model.applyAction(output, PolicyAction.activateView2)
+    check model.projectLayout([output], 8, 8)[0].placements.len == 0
+    model.applyAction(output, PolicyAction.activateView1)
+    let restored = model.projectLayout([output], 8, 8)[0]
+    check restored.focus == windows[^1]
+    check restored.viewportOffset == before.viewportOffset
+    model.applyAction(output, PolicyAction.focusColumnPrevious)
+    check model.outputs[output].focusedWindow == windows[1]
+    model.validate()
+
   test "insert after focus and close returns to the opening view":
     var model = initPolicyModel()
     let output = model.addOutput(Rect(width: 2560, height: 1440))
