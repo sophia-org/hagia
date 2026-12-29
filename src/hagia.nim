@@ -192,7 +192,11 @@ proc run(arguments: seq[string]) =
       digest: candidate.digest,
     )
   )
-  endpoint.requirePolicyEndpoint()
+  when defined(sophiaPrivateWm):
+    if endpoint.path.len != 0 or existsEnv("SOPHIA_WM_9P_SOCKET") or arguments.len != 0:
+      raise newException(ValueError, "private WM launch cannot select a socket path")
+  else:
+    endpoint.requirePolicyEndpoint()
   let profileActivation = profileActivationRequired(
     policyProfileActivationEnvironment.resolvedValue(), candidatePath
   )

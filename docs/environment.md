@@ -213,3 +213,12 @@ These still need Linux. `nimble verify` runs none of them:
 - `tools/check_sdk_export.sh` uses GNU `timeout`, `realpath -m` and `sha256sum`,
   and needs a Sophia checkout.
 - `tools/sophia_pairing` reads `/proc` and isolates its runs with `bwrap`.
+
+## Private WM test build
+
+The disposable guest uses `-d:sophiaPrivateWm`. In this build the WM
+session takes no arguments or socket path. Session passes a connected
+9P stream as `PROBE_ROLE_FD` and the launch relay as
+`SOPHIA_LAUNCH_AUTH_FD`. They must be distinct descriptors above standard
+I/O. The SDK still authenticates the connection through the relay.
+An ordinary build ignores `PROBE_ROLE_FD` and requires the named endpoint.
