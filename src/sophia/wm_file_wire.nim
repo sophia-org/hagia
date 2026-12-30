@@ -428,21 +428,25 @@ proc authenticate(owner: FileWireOwner, config: var WsConfig): uint32 =
     dealloc(auth)
 
 when defined(sophiaPolicy9p):
-  proc policyReply(
-      owner: FileWireOwner, handle: NinePHandle, kind: uint8, deadline: uint64
+  proc resourceReply(
+      owner: FileWireOwner,
+      resource: cstring,
+      handle: NinePHandle,
+      kind: uint8,
+      deadline: uint64,
   ): NinePReply =
     while true:
       requireRunning()
       let now = nowMillis()
       if now >= deadline:
-        fail("WM policy read deadline expired")
+        fail("WM " & $resource & " read deadline expired")
       sdkCheck(ninePService(owner.role, 65536))
       let status = ninePPeek(owner.role, addr result)
       if status != ninePAgain:
         sdkCheck(status)
         if result.handle.serial != handle.serial or result.handle.slot != handle.slot or
             result.kind != kind:
-          fail("private WM policy request refused")
+          fail("private WM " & $resource & " request refused")
         return
       var descriptors = [
         TPollfd(fd: cint(owner.socket.getFd()), events: POLLIN),
@@ -452,29 +456,35 @@ when defined(sophiaPolicy9p):
         descriptors[0].events = descriptors[0].events or POLLOUT
       if posix.poll(addr descriptors[0], Tnfds(2), cint(min(deadline - now, 100))) < 0 and
           errno != EINTR:
-        fail("WM policy poll failed")
+        fail("WM " & $resource & " poll failed")
 
-  proc readPolicy(owner: FileWireOwner, root: uint32, deadline: uint64): string =
+  proc readResource(
+      owner: FileWireOwner,
+      root: uint32,
+      deadline: uint64,
+      resource: cstring,
+      limit: int64,
+  ): string =
     ## Borrow the authenticated root only until the WM SDK takes ownership.
     ## Leave no outstanding requests, replies or additional fids at handoff.
-    var name: cstring = "policy"
+    var name = resource
     var handle: NinePHandle
     var fid: uint32
     sdkCheck(ninePWalk(owner.role, root, addr name, 1, addr handle, addr fid))
-    if owner.policyReply(handle, ninePRwalk, deadline).count != 1:
-      fail("private WM policy unavailable")
+    if owner.resourceReply(resource, handle, ninePRwalk, deadline).count != 1:
+      fail("private WM " & $resource & " unavailable")
     sdkCheck(ninePConsume(owner.role, handle))
     sdkCheck(ninePLopen(owner.role, fid, 0, addr handle))
-    discard owner.policyReply(handle, ninePRlopen, deadline)
+    discard owner.resourceReply(resource, handle, ninePRlopen, deadline)
     sdkCheck(ninePConsume(owner.role, handle))
     while true:
       sdkCheck(
         ninePRead(owner.role, fid, uint64(result.len), policyChunkBytes, addr handle)
       )
-      let reply = owner.policyReply(handle, ninePRread, deadline)
+      let reply = owner.resourceReply(resource, handle, ninePRread, deadline)
       let n = int(reply.count)
-      if reply.count > policyChunkBytes or result.len + n > maxProfileBytes:
-        fail("private WM policy too large")
+      if reply.count > policyChunkBytes or result.len + n > limit:
+        fail("private WM " & $resource & " too large")
       if n > 0:
         let start = result.len
         result.setLen(start + n)
@@ -483,7 +493,7 @@ when defined(sophiaPolicy9p):
       if n == 0:
         break
     sdkCheck(ninePClunk(owner.role, fid, addr handle))
-    discard owner.policyReply(handle, ninePRclunk, deadline)
+    discard owner.resourceReply(resource, handle, ninePRclunk, deadline)
     sdkCheck(ninePConsume(owner.role, handle))
 
 proc fileWire*(
@@ -510,13 +520,21 @@ proc fileWire*(
     var config = WsConfig(msize: 8192, bootstrapDeadlineMs: nowMillis() + 12000)
     socket.getFd().setBlocking(false)
     var root: uint32
+    when defined(sophiaCheckpoint9p):
+      var previous: string
     var pointerFocus = requestPointerFocus
     var assignments = requestOutputAssignments
     if owner.relayFd >= 0:
       root = owner.authenticate(config)
       when defined(sophiaPolicy9p):
-        let source = owner.readPolicy(root, config.bootstrapDeadlineMs)
+        let source = owner.readResource(
+          root, config.bootstrapDeadlineMs, "policy", maxProfileBytes
+        )
         privatePolicy[] = parseAuthorityCandidate(source, ProfileAuthority.policy)
+        when defined(sophiaCheckpoint9p):
+          previous = owner.readResource(
+            root, config.bootstrapDeadlineMs, "checkpoint", maxPolicyCheckpointBytes
+          )
         let settings = privatePolicy[].policyCandidateSettings()
         pointerFocus = settings.focusFollowsMouse
         assignments = settings.workspaceAssignments.len > 0
@@ -577,3 +595,23 @@ proc fileWire*(
     owner.selected = wsCapabilities(owner.session)
     injectConfiguredFault("negotiated")
     result = owner.wire()
+    when defined(sophiaCheckpoint9p):
+      result.initialCheckpoint = move(previous)
+      result.saveCheckpoint = proc(transaction: uint64, payload: string) {.gcsafe.} =
+        owner.closing:
+          if payload.len == 0 or payload.len > maxPolicyCheckpointBytes:
+            fail("invalid private checkpoint size")
+          let deadline = nowMillis() + 4000
+          # The SDK borrows payload through the last dispatch. Do not read
+          # from the underlying role connection while the WM session owns it.
+          sdkCheck(
+            wsFixtureSave(
+              owner.session,
+              transaction,
+              unsafeAddr payload[0],
+              csize_t(payload.len),
+              deadline,
+            )
+          )
+          while wsFixturePending(owner.session) != 0:
+            owner.step(deadline)

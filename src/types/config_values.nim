@@ -103,6 +103,7 @@ const
   maxProfileDepth* = 10
   maxProfileFiles* = 64
   maxProfileBytes* = 1_048_576'i64
+  maxPolicyCheckpointBytes* = 1_048_576'i64
   maxDesktopShortcutBindings* = 256
   ## The registry is joint: declared applications and the ones Sophia mints for
   ## inline commands share these 32 entries, because they share one namespace.

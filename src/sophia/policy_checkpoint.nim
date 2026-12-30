@@ -1,14 +1,12 @@
 import std/[json, options, os, posix, tempfiles]
 
 import ../config/policy_environment
-import ../types/policy_environment
+import ../types/[config_values, policy_environment]
 import ./policy_adapter
 
 export checkpointPayload
 
 type PolicyCheckpointError* = object of CatchableError
-
-const maxPolicyCheckpointBytes = 1_048_576'i64
 
 proc checkpointPath*(): string =
   ## Empty disables checkpointing, and with it `SIGHUP` reload.

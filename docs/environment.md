@@ -231,6 +231,21 @@ the WM SDK takes over. Parsing, capability requirements and activation use
 the same rules as the staged candidate. A missing or invalid fragment ends
 startup. There is no local profile fallback.
 
-This mode has no checkpoint or reload. Session retains the current scene
-across replacement, but Hagia recomputes the scroll position. The ordinary
-build and the file-based private test retain their existing behavior.
+With just those two flags Hagia recomputes the scroll position when it
+restarts. Session retains the scene. To recover the policy model too,
+add `-d:sophiaCheckpoint9p` and `-d:sophiaCheckpointSdk=/absolute/path/to/sdk`.
+This opt-in build uses an external C SDK test checkout at
+`c31a9a00a694d00931cedbebb89ea5d5c170d129`. All other builds keep the
+signed vendored SDK.
+
+The protected test client reads the pinned `checkpoint` before handing the
+authenticated connection to the WM dispatcher. An empty file means a fresh
+start. On replacement Hagia reconciles the restored model against the scene
+and requests a refresh. Only committed projections trigger a save. The
+dispatcher borrows the encoded model for at most one save at a time, with
+a four-second deadline. A failed transfer ends the connection. There is
+no retry on an uncertain write.
+
+Neither 9P test build supports SIGHUP reload. State survives a WM restart
+within the same Session only. Ordinary builds and the private file test
+retain their existing behavior.

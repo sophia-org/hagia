@@ -1,9 +1,19 @@
-## The only build and FFI boundary for the signed, vendored desktop SDK.
+## The only desktop SDK build and FFI boundary. Only the private checkpoint
+## test may supply a paired SDK in place of the signed, vendored source.
 import std/os
 import ../types/desktop_sdk
-const sdkSource =
-  currentSourcePath().parentDir.parentDir.parentDir /
-  "vendor/sophia-desktop-sdk/source/src"
+when defined(sophiaCheckpoint9p):
+  const sophiaCheckpointSdk {.strdefine.} = ""
+  when not defined(sophiaPrivateWm) or not defined(sophiaPolicy9p) or
+      sophiaCheckpointSdk.len == 0:
+    {.error: "checkpoint requires the private WM, 9P policy and an explicit test SDK".}
+  const sdkSource = sophiaCheckpointSdk / "src"
+  {.passC: "-DSOPHIA_PRIVATE_WM_CHECKPOINT".}
+  {.compile: sdkSource / "wm_session/fixture_checkpoint.c".}
+else:
+  const sdkSource =
+    currentSourcePath().parentDir.parentDir.parentDir /
+    "vendor/sophia-desktop-sdk/source/src"
 {.passC: "-I" & sdkSource.}
 {.passC: "-I" & currentSourcePath().parentDir.}
 {.compile: sdkSource / "launch_auth/client.c".}
@@ -492,5 +502,22 @@ when defined(sophiaPolicy9p):
   proc ninePConsume*(
     client: ptr NinePClient, handle: NinePHandle
   ): cint {.importc: "sophia_9p_consume", header: "sophia_9p_client.h".}
+
+when defined(sophiaCheckpoint9p):
+  proc wsFixtureSave*(
+    session: ptr Ws,
+    transaction: uint64,
+    payload: pointer,
+    bytes: csize_t,
+    deadline: uint64,
+  ): cint {.
+    importc: "sophia_ws_fixture_save", header: "wm_session/fixture_checkpoint.h"
+  .}
+
+  proc wsFixturePending*(
+    session: ptr Ws
+  ): cint {.
+    importc: "sophia_ws_fixture_pending", header: "wm_session/fixture_checkpoint.h"
+  .}
 
 {.pop.}

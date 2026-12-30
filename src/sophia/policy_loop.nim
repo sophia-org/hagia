@@ -148,8 +148,11 @@ proc runPolicySession*(
     fail("assigned workspaces require output_actions and output_policy_keys")
   installPolicySignals()
   let tracePath = getEnv("HAGIA_POLICY_TRACE")
-  let privateCheckpoint = checkpointPath()
-  var checkpointEnabled = privateCheckpoint.len > 0
+  when defined(sophiaCheckpoint9p):
+    var checkpointEnabled = true
+  else:
+    let privateCheckpoint = checkpointPath()
+    var checkpointEnabled = privateCheckpoint.len > 0
   var restoredCheckpoint = false
   var session =
     if preparedAdapter.isSome:
@@ -160,7 +163,14 @@ proc runPolicySession*(
       initPolicySession()
   if checkpointEnabled:
     try:
-      let restored = privateCheckpoint.loadPolicyCheckpoint()
+      when defined(sophiaCheckpoint9p):
+        let restored =
+          if wire.initialCheckpoint.len == 0:
+            none(PolicyAdapter)
+          else:
+            some(wire.initialCheckpoint.restoreCheckpointPayload())
+      else:
+        let restored = privateCheckpoint.loadPolicyCheckpoint()
       if restored.isSome:
         var candidate = restored.get()
         if policyCandidate.isSome:
@@ -277,7 +287,12 @@ proc runPolicySession*(
         )
       if outcome.kind == ProjectionOutcomeKind.committed and checkpointEnabled:
         try:
-          privateCheckpoint.savePolicyCheckpoint(session.committedAdapter())
+          when defined(sophiaCheckpoint9p):
+            wire.saveCheckpoint(
+              transaction, session.committedAdapter().checkpointPayload()
+            )
+          else:
+            privateCheckpoint.savePolicyCheckpoint(session.committedAdapter())
           let candidateNonempty = session.committedAdapter().hasWindows()
           operationalLog(
             OperationalLevel.info,
@@ -295,11 +310,8 @@ proc runPolicySession*(
             )
           )
           injectConfiguredFault("checkpoint_saved")
-          if takeReloadRequest():
-            # The checkpoint for this cycle is on disk, so exiting is a reload
-            # rather than a loss: Sophia restarts the process from the same
-            # path and the next generation reconciles this state against a
-            # complete snapshot.
+          if takeReloadRequest() and not defined(sophiaCheckpoint9p):
+            # Only the installed file path supports reload by process exit.
             operationalLog(OperationalLevel.info, "reload", "requested")
             recordEvidence(
               EvidenceEvent(

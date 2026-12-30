@@ -35,6 +35,9 @@ type PolicyWire* = object
   requestDirty*: proc(dirty: PolicyDirty) {.gcsafe.}
   ## Receipts that arrived since the last call, in arrival order.
   takeReceipts*: proc(): seq[PresentationReceipt] {.gcsafe.}
+  when defined(sophiaCheckpoint9p):
+    initialCheckpoint*: string
+    saveCheckpoint*: proc(transaction: uint64, payload: string) {.gcsafe.}
   close*: proc() {.gcsafe.}
 
 proc switcherFollowsChords*(capabilities: uint64): bool =
