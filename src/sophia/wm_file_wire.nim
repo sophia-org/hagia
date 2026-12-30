@@ -467,10 +467,9 @@ when defined(sophiaPolicy9p):
   ): string =
     ## Borrow the authenticated root only until the WM SDK takes ownership.
     ## Leave no outstanding requests, replies or additional fids at handoff.
-    var name = resource
     var handle: NinePHandle
     var fid: uint32
-    sdkCheck(ninePWalk(owner.role, root, addr name, 1, addr handle, addr fid))
+    sdkCheck(ninePWalkOne(owner.role, root, resource, addr handle, addr fid))
     if owner.resourceReply(resource, handle, ninePRwalk, deadline).count != 1:
       fail("private WM " & $resource & " unavailable")
     sdkCheck(ninePConsume(owner.role, handle))

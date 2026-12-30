@@ -466,14 +466,13 @@ proc wsOpenAttached*(
 ): cint {.importc: "sophia_ws_open_attached", header: "sophia_wm_session.h".}
 
 when defined(sophiaPolicy9p):
-  proc ninePWalk*(
+  proc ninePWalkOne*(
     client: ptr NinePClient,
     root: uint32,
-    names: ptr cstring,
-    count: csize_t,
+    name: cstring,
     handle: ptr NinePHandle,
     fid: ptr uint32,
-  ): cint {.importc: "sophia_9p_walk", header: "sophia_9p_client.h".}
+  ): cint {.importc: "hagia_9p_walk_one", header: "desktop_sdk_ffi.h".}
 
   proc ninePLopen*(
     client: ptr NinePClient, fid, flags: uint32, handle: ptr NinePHandle
