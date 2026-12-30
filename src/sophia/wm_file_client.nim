@@ -2,10 +2,11 @@ import std/os
 when not defined(sophiaPolicy9p):
   import std/options
   import ../config/policy_candidate
+  import ./policy_wire
 import ../types/config_values
 import ../types/observability
 import ../observability
-import ./[policy_loop, policy_signals, policy_transport, policy_wire, wm_file_wire]
+import ./[policy_loop, policy_signals, policy_transport, wm_file_wire]
 
 when defined(sophiaPrivateWm):
   import std/[net, nativesockets]
