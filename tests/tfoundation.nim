@@ -840,6 +840,15 @@ suite "Hagia foundation":
     )
     policyPath.ownerOnly()
     let candidate = loadAuthorityCandidate(policyPath, ProfileAuthority.policy)
+    let source = readFile(policyPath)
+    check parseAuthorityCandidate(
+      source, ProfileAuthority.policy, policyPath.expandFilename()
+    ) == candidate
+    for invalid in ["", repeat(' ', int(maxProfileBytes) + 1)]:
+      expect DesktopProfileError:
+        discard parseAuthorityCandidate(invalid, ProfileAuthority.policy)
+    expect DesktopProfileError:
+      discard parseAuthorityCandidate(source, ProfileAuthority.session)
     check candidate.authority == ProfileAuthority.policy
     check candidate.generation == 8
     check candidate.digest == digest

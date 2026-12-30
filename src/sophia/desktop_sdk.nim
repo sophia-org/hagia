@@ -455,4 +455,42 @@ proc wsOpenAttached*(
   now: uint64,
 ): cint {.importc: "sophia_ws_open_attached", header: "sophia_wm_session.h".}
 
+when defined(sophiaPolicy9p):
+  proc ninePWalk*(
+    client: ptr NinePClient,
+    root: uint32,
+    names: ptr cstring,
+    count: csize_t,
+    handle: ptr NinePHandle,
+    fid: ptr uint32,
+  ): cint {.importc: "sophia_9p_walk", header: "sophia_9p_client.h".}
+
+  proc ninePLopen*(
+    client: ptr NinePClient, fid, flags: uint32, handle: ptr NinePHandle
+  ): cint {.importc: "sophia_9p_lopen", header: "sophia_9p_client.h".}
+
+  proc ninePRead*(
+    client: ptr NinePClient,
+    fid: uint32,
+    offset: uint64,
+    count: uint32,
+    handle: ptr NinePHandle,
+  ): cint {.importc: "sophia_9p_read", header: "sophia_9p_client.h".}
+
+  proc ninePClunk*(
+    client: ptr NinePClient, fid: uint32, handle: ptr NinePHandle
+  ): cint {.importc: "sophia_9p_clunk", header: "sophia_9p_client.h".}
+
+  proc ninePService*(
+    client: ptr NinePClient, budget: csize_t
+  ): cint {.importc: "sophia_9p_service", header: "sophia_9p_client.h".}
+
+  proc ninePPeek*(
+    client: ptr NinePClient, reply: ptr NinePReply
+  ): cint {.importc: "sophia_9p_peek", header: "sophia_9p_client.h".}
+
+  proc ninePConsume*(
+    client: ptr NinePClient, handle: NinePHandle
+  ): cint {.importc: "sophia_9p_consume", header: "sophia_9p_client.h".}
+
 {.pop.}

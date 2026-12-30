@@ -562,3 +562,27 @@ type
     snapshotPending* {.importc: "snapshot_pending".}: uint8
     snapshotReady* {.importc: "snapshot_ready".}: uint8
     waitingForAck* {.importc: "waiting_for_ack".}: uint8
+
+when defined(sophiaPolicy9p):
+  type
+    NinePHandle* {.
+      importc: "struct sophia_9p_handle", header: "sophia_9p_client.h", bycopy
+    .} = object
+      serial*: uint64
+      slot*: uint16
+
+    NinePReply* {.
+      importc: "struct sophia_9p_reply", header: "sophia_9p_client.h", bycopy
+    .} = object
+      handle*: NinePHandle
+      kind* {.importc: "type".}: uint8
+      count*: uint32
+      data*: pointer
+
+  const
+    ninePAgain* = 1
+    ninePRwalk* = 111'u8
+    ninePRlopen* = 13'u8
+    ninePRread* = 117'u8
+    ninePRclunk* = 121'u8
+    policyChunkBytes* = 4096'u32

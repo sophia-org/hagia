@@ -222,3 +222,15 @@ session takes no arguments or socket path. Session passes a connected
 `SOPHIA_LAUNCH_AUTH_FD`. They must be distinct descriptors above standard
 I/O. The SDK still authenticates the connection through the relay.
 An ordinary build ignores `PROBE_ROLE_FD` and requires the named endpoint.
+
+The paired experiment adds `-d:sophiaPolicy9p`. This binary accepts no
+arguments or policy environment names, including legacy or empty values.
+It reads the single `policy` fragment on the authenticated root under the
+bootstrap deadline and the one MiB profile limit. It closes that fid before
+the WM SDK takes over. Parsing, capability requirements and activation use
+the same rules as the staged candidate. A missing or invalid fragment ends
+startup. There is no local profile fallback.
+
+This mode has no checkpoint or reload. Session retains the current scene
+across replacement, but Hagia recomputes the scroll position. The ordinary
+build and the file-based private test retain their existing behavior.

@@ -765,18 +765,14 @@ proc loadDesktopProfile*(
   result.digest = $sha256.digest(state.digestInput)
   result.candidates = nodes.partition(generation, result.digest)
 
-proc loadAuthorityCandidate*(
-    path: string, expectedAuthority: ProfileAuthority
+proc parseAuthorityCandidate*(
+    source: string, expectedAuthority: ProfileAuthority, canonical = "<policy>"
 ): AuthorityCandidate =
-  if path.len == 0 or not path.isAbsolute():
-    fail("authority candidate path must be absolute")
-  let canonical = path.checkedPath()
-  let size = getFileSize(canonical)
-  if size < 1 or size > maxProfileBytes:
+  if source.len == 0 or source.len > maxProfileBytes:
     fail("authority candidate size is outside the bounded profile limit")
   var document: KdlDoc
   try:
-    document = parseKdl(readFile(canonical))
+    document = parseKdl(source)
   except CatchableError as error:
     fail("authority candidate syntax error: " & error.msg)
   var schemaSeen = false
@@ -849,6 +845,22 @@ proc loadAuthorityCandidate*(
         )
   if not schemaSeen or not generationSeen or not digestSeen or not authoritySeen:
     fail("authority candidate is incomplete")
+
+proc loadAuthorityCandidate*(
+    path: string, expectedAuthority: ProfileAuthority
+): AuthorityCandidate =
+  if path.len == 0 or not path.isAbsolute():
+    fail("authority candidate path must be absolute")
+  let canonical = path.checkedPath()
+  let size = getFileSize(canonical)
+  if size < 1 or size > maxProfileBytes:
+    fail("authority candidate size is outside the bounded profile limit")
+  let source =
+    try:
+      readFile(canonical)
+    except CatchableError as error:
+      fail("authority candidate read failed: " & error.msg)
+  result = parseAuthorityCandidate(source, expectedAuthority, canonical)
 
 proc effectiveProfile*(profile: DesktopProfileGeneration): string =
   result.add("generation " & $profile.generation & "\n")

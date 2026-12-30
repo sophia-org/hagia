@@ -5,6 +5,9 @@ import std/net
 import std/nativesockets
 import std/options
 import std/posix
+import ../types/config_values
+when defined(sophiaPolicy9p):
+  import ../config/[profile, policy_candidate]
 import ../types/desktop_sdk
 import ../types/sdk_candidate
 import ../types/handoff
@@ -424,31 +427,109 @@ proc authenticate(owner: FileWireOwner, config: var WsConfig): uint32 =
     laCancel(auth)
     dealloc(auth)
 
+when defined(sophiaPolicy9p):
+  proc policyReply(
+      owner: FileWireOwner, handle: NinePHandle, kind: uint8, deadline: uint64
+  ): NinePReply =
+    while true:
+      requireRunning()
+      let now = nowMillis()
+      if now >= deadline:
+        fail("WM policy read deadline expired")
+      sdkCheck(ninePService(owner.role, 65536))
+      let status = ninePPeek(owner.role, addr result)
+      if status != ninePAgain:
+        sdkCheck(status)
+        if result.handle.serial != handle.serial or result.handle.slot != handle.slot or
+            result.kind != kind:
+          fail("private WM policy request refused")
+        return
+      var descriptors = [
+        TPollfd(fd: cint(owner.socket.getFd()), events: POLLIN),
+        TPollfd(fd: stopWakeFd(), events: POLLIN),
+      ]
+      if ninePWantsWrite(owner.role) != 0:
+        descriptors[0].events = descriptors[0].events or POLLOUT
+      if posix.poll(addr descriptors[0], Tnfds(2), cint(min(deadline - now, 100))) < 0 and
+          errno != EINTR:
+        fail("WM policy poll failed")
+
+  proc readPolicy(owner: FileWireOwner, root: uint32, deadline: uint64): string =
+    ## Borrow the authenticated root only until the WM SDK takes ownership.
+    ## Leave no outstanding requests, replies or additional fids at handoff.
+    var name: cstring = "policy"
+    var handle: NinePHandle
+    var fid: uint32
+    sdkCheck(ninePWalk(owner.role, root, addr name, 1, addr handle, addr fid))
+    if owner.policyReply(handle, ninePRwalk, deadline).count != 1:
+      fail("private WM policy unavailable")
+    sdkCheck(ninePConsume(owner.role, handle))
+    sdkCheck(ninePLopen(owner.role, fid, 0, addr handle))
+    discard owner.policyReply(handle, ninePRlopen, deadline)
+    sdkCheck(ninePConsume(owner.role, handle))
+    while true:
+      sdkCheck(
+        ninePRead(owner.role, fid, uint64(result.len), policyChunkBytes, addr handle)
+      )
+      let reply = owner.policyReply(handle, ninePRread, deadline)
+      let n = int(reply.count)
+      if reply.count > policyChunkBytes or result.len + n > maxProfileBytes:
+        fail("private WM policy too large")
+      if n > 0:
+        let start = result.len
+        result.setLen(start + n)
+        copyMem(addr result[start], reply.data, n)
+      sdkCheck(ninePConsume(owner.role, handle))
+      if n == 0:
+        break
+    sdkCheck(ninePClunk(owner.role, fid, addr handle))
+    discard owner.policyReply(handle, ninePRclunk, deadline)
+    sdkCheck(ninePConsume(owner.role, handle))
+
 proc fileWire*(
     socket: Socket,
     requestProfileActivation = false,
     requestPointerFocus = false,
     requestOutputAssignments = false,
     launchAuthFd: cint = -1,
+    privatePolicy: ptr AuthorityCandidate = nil,
 ): PolicyWire =
   let owner =
     FileWireOwner(socket: socket, profileWaits: requestProfileActivation, relayFd: -1)
   owner.closing:
+    when defined(sophiaPolicy9p):
+      if launchAuthFd < 3 or privatePolicy == nil or not requestProfileActivation:
+        fail("private WM policy requires authenticated activation")
+    else:
+      if privatePolicy != nil:
+        fail("private WM policy unsupported")
     if launchAuthFd != -1:
       if launchAuthFd < 3 or launchAuthFd == cint(socket.getFd()):
         fail("invalid WM launch authentication descriptor")
       owner.relayFd = launchAuthFd
     var config = WsConfig(msize: 8192, bootstrapDeadlineMs: nowMillis() + 12000)
+    socket.getFd().setBlocking(false)
+    var root: uint32
+    var pointerFocus = requestPointerFocus
+    var assignments = requestOutputAssignments
+    if owner.relayFd >= 0:
+      root = owner.authenticate(config)
+      when defined(sophiaPolicy9p):
+        let source = owner.readPolicy(root, config.bootstrapDeadlineMs)
+        privatePolicy[] = parseAuthorityCandidate(source, ProfileAuthority.policy)
+        let settings = privatePolicy[].policyCandidateSettings()
+        pointerFocus = settings.focusFollowsMouse
+        assignments = settings.workspaceAssignments.len > 0
     config.offer.required =
       capabilityBindings or capabilityActions or capabilityMultiOutput or
       capabilityPointerInteractions or capabilityIndicators or capabilityLaunchPlacement or
       capabilityChrome or capabilityPolicyDirty or capabilityConfiguration or
       capabilitySessionOperations
-    if requestPointerFocus:
+    if pointerFocus:
       config.offer.required = config.offer.required or capabilityPointerFocus
     if requestProfileActivation:
       config.offer.required = config.offer.required or capabilityProfileActivation
-    if requestOutputAssignments:
+    if assignments:
       config.offer.required =
         config.offer.required or capabilityOutputActions or capabilityOutputPolicyKeys
     config.offer.optional =
@@ -459,12 +540,10 @@ proc fileWire*(
         capabilityPresentationActions or capabilityActionLifecycle or
         capabilityChordActions or capabilityHeldCapture
       ) and not config.offer.required
-    socket.getFd().setBlocking(false)
     owner.session = cast[ptr Ws](alloc0(int(wsStateBytes())))
     let bytes = wsStorageBytes(config.msize)
     owner.storage = alloc0(int(bytes))
     if owner.relayFd >= 0:
-      let root = owner.authenticate(config)
       sdkCheck(
         wsOpenAttached(
           owner.session,

@@ -8,8 +8,9 @@ import config/policy_environment
 import config/profile
 import types/config_values
 import types/policy_environment
-import types/observability
-import observability
+when not defined(sophiaPolicy9p):
+  import types/observability
+  import observability
 import types/session
 import
   sophia/
@@ -59,6 +60,9 @@ common environment:
 docs/environment.md documents every variable, including fault injection."""
 
 proc run(arguments: seq[string]) =
+  when defined(sophiaPolicy9p):
+    if arguments.len != 0:
+      raise newException(ValueError, "private WM launch cannot select arguments")
   if arguments.len >= 1 and arguments[0] in ["--help", "-h", "help"]:
     stdout.write(usage & "\n")
     return
@@ -169,38 +173,48 @@ proc run(arguments: seq[string]) =
       ValueError, "SOPHIA_WM_SOCKET is unsupported; use SOPHIA_WM_9P_SOCKET"
     )
   let endpoint = selectPolicyEndpoint(arguments, getEnv("SOPHIA_WM_9P_SOCKET"))
-  let explicitConfig = arguments.option("config")
-  let candidatePath = policyCandidateEnvironment.resolvedValue()
-  if candidatePath.len > 0 and explicitConfig.len > 0:
-    raise newException(
-      ValueError, "hagia: --config cannot replace Sophia's staged policy candidate"
-    )
-  # Installed startup receives only Sophia's immutable, already partitioned
-  # policy candidate. Standalone development retains the compiled/profile path.
-  let candidate =
-    if candidatePath.len > 0:
-      loadAuthorityCandidate(candidatePath, ProfileAuthority.policy)
-    else:
-      loadDesktopProfile(explicitConfig).candidates[ProfileAuthority.policy]
-  operationalLog(OperationalLevel.info, "configuration", "validated")
-  recordEvidence(
-    EvidenceEvent(
-      kind: EvidenceKind.configuration,
-      event: "desktop_profile",
-      generation: candidate.generation,
-      status: "validated",
-      digest: candidate.digest,
-    )
-  )
-  when defined(sophiaPrivateWm):
-    if endpoint.path.len != 0 or existsEnv("SOPHIA_WM_9P_SOCKET") or arguments.len != 0:
+  when defined(sophiaPolicy9p):
+    when not defined(sophiaPrivateWm):
+      {.error: "the private policy file requires sophiaPrivateWm".}
+    if endpoint.path.len != 0 or existsEnv("SOPHIA_WM_9P_SOCKET"):
       raise newException(ValueError, "private WM launch cannot select a socket path")
+    for name in policyEnvironmentNames:
+      if existsEnv(name.sophia) or existsEnv(name.legacy):
+        raise newException(ValueError, "private WM launch cannot select policy files")
+    runPrivatePolicySession()
   else:
-    endpoint.requirePolicyEndpoint()
-  let profileActivation = profileActivationRequired(
-    policyProfileActivationEnvironment.resolvedValue(), candidatePath
-  )
-  runFilePolicySession(endpoint.path, candidate, profileActivation)
+    let explicitConfig = arguments.option("config")
+    let candidatePath = policyCandidateEnvironment.resolvedValue()
+    if candidatePath.len > 0 and explicitConfig.len > 0:
+      raise newException(
+        ValueError, "hagia: --config cannot replace Sophia's staged policy candidate"
+      )
+    # Installed startup receives only Sophia's immutable, already partitioned
+    # policy candidate. Standalone development retains the compiled/profile path.
+    let candidate =
+      if candidatePath.len > 0:
+        loadAuthorityCandidate(candidatePath, ProfileAuthority.policy)
+      else:
+        loadDesktopProfile(explicitConfig).candidates[ProfileAuthority.policy]
+    operationalLog(OperationalLevel.info, "configuration", "validated")
+    recordEvidence(
+      EvidenceEvent(
+        kind: EvidenceKind.configuration,
+        event: "desktop_profile",
+        generation: candidate.generation,
+        status: "validated",
+        digest: candidate.digest,
+      )
+    )
+    when defined(sophiaPrivateWm):
+      if endpoint.path.len != 0 or existsEnv("SOPHIA_WM_9P_SOCKET") or arguments.len != 0:
+        raise newException(ValueError, "private WM launch cannot select a socket path")
+    else:
+      endpoint.requirePolicyEndpoint()
+    let profileActivation = profileActivationRequired(
+      policyProfileActivationEnvironment.resolvedValue(), candidatePath
+    )
+    runFilePolicySession(endpoint.path, candidate, profileActivation)
 
 try:
   run(commandLineParams())
