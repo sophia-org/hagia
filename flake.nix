@@ -220,9 +220,14 @@
           src = self;
           nativeBuildInputs = tools;
           dontConfigure = true;
+          # The PID 1 shutdown test needs unshare in the build sandbox.
+          postPatch = ''
+            substituteInPlace tests/tgraceful_stop.nim \
+              --replace-fail '"/usr/bin/unshare"' '"${lib.getExe' pkgs.util-linux "unshare"}"'
+          '';
           buildPhase = ''
             ${nimbleHome}
-            nimble --offline --useSystemNim test
+            CARGO_BUILD_JOBS="$NIX_BUILD_CORES" nimble --offline --useSystemNim test
           '';
           installPhase = "touch $out";
         };
