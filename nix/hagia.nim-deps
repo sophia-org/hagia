@@ -23,7 +23,7 @@ package name=faststreams version=0.5.1 dir=faststreams-0.5.1-969ceb3666e807db8fe
 package name=graphemes version=0.12.0 dir=graphemes-0.12.0-5a12349aea7c9682c87a086989a8afe7c8ade36b checksum=5a12349aea7c9682c87a086989a8afe7c8ade36b origin_url=https://github.com/nitely/nim-graphemes origin_vcs_revision=cc868c314ced482ed88dca2b470aa019480ce4c9 requires="nim >= 1.0.0" files=4 inventory_sha256=b9d37bc9817d66cf46e428319bed4fbfb7357e2c8384085234da85eba30b228a
 package name=json_serialization version=0.4.4 dir=json_serialization-0.4.4-8b3115354104858a0ac9019356fb29720529c2bd checksum=8b3115354104858a0ac9019356fb29720529c2bd origin_url=https://github.com/status-im/nim-json-serialization origin_vcs_revision=c343b0e243d9e17e2c40f3a8a24340f7c4a71d44 requires="nim >= 1.6.0, faststreams >= 0.5.0, serialization, stew >= 0.2.0, results" files=20 inventory_sha256=fa971eb356324ce8fa9c2881fae565e2227d2aff1a434ece7d2cb2ebde1e72db
 package name=nimcrypto version=0.7.3 dir=nimcrypto-0.7.3-f72b90fe3f4da09efa482de4f8729e7ee4abea2f checksum=f72b90fe3f4da09efa482de4f8729e7ee4abea2f origin_url=https://github.com/cheatfate/nimcrypto origin_vcs_revision=b3dbc9c4d08e58c5b7bfad6dc7ef2ee52f2f4c08 requires="nim >= 1.6" files=26 inventory_sha256=cbef261dbe4f4c369a7dd78418a841ca141343c9ecee232a778c77d6bc9a7507
-package name=nimkdl version=2.1.0 dir=nimkdl-2.1.0-7d7e1e14205fb29c301af77414d2a617e6c755bb checksum=7d7e1e14205fb29c301af77414d2a617e6c755bb origin_url=https://github.com/greenm01/nimkdl origin_vcs_revision=4755e537a848e5f91465ccb314013fc0a7ce7c2f requires="nim >= 2.0.0, bigints, graphemes == 0.12.0, unicodedb == 0.13.0" files=18 inventory_sha256=51c78a9e55bedb72695edb6535e4217a3a77c1e60a56a1367ea76a317cdfef87
+package name=nimkdl version=2.2.0 dir=nimkdl-2.2.0-78991651f11896cef69712efc2e63e3f2e52af37 checksum=78991651f11896cef69712efc2e63e3f2e52af37 origin_url=https://github.com/greenm01/nimkdl origin_vcs_revision=54e28071bc8c95f3f13c81bc5a24f3321061cb7a requires="nim >= 2.0.0, bigints, graphemes >= 0.12.0, unicodedb >= 0.13.0" files=16 inventory_sha256=af81677aaef2ee9901c8503eaeab86547a9266def5d41e4763d7fa344243fe5b
 package name=results version=0.5.1 dir=results-0.5.1-a9c011f74bc9ed5c91103917b9f382b12e82a9e7 checksum=a9c011f74bc9ed5c91103917b9f382b12e82a9e7 origin_url=https://github.com/arnetheduck/nim-results origin_vcs_revision=df8113dda4c2d74d460a8fa98252b0b771bf1f27 requires="nim >= 1.2" files=3 inventory_sha256=be7f1c14be34f11d8545aee7fe52ec84832aa793d25a4ba6e5b275805c7dfa05
 package name=serialization version=0.5.3 dir=serialization-0.5.3-c087d26c50da40436599163888532660d6f9e631 checksum=c087d26c50da40436599163888532660d6f9e631 origin_url=https://github.com/status-im/nim-serialization origin_vcs_revision=4092500cea76154576539371709ae801afbd2a9d requires="nim >= 2.0.0, faststreams, unittest2, stew" files=11 inventory_sha256=aaa486b4a652f370171f7474a7f0770587e4b9c1b42dca8c2303bbf61319b906
 package name=stew version=0.5.0 dir=stew-0.5.0-db22942939773ab7d5a0f2b2668c237240c67dd6 checksum=db22942939773ab7d5a0f2b2668c237240c67dd6 origin_url=https://github.com/status-im/nim-stew origin_vcs_revision=4382b18f04b3c43c8409bfcd6b62063773b2bbaa requires="nim >= 1.6.0, results, unittest2" files=56 inventory_sha256=33db05255b3e9a0303fa8dc15959bf327b5b1a26103d61d707d09a4df78eb485
@@ -118,24 +118,22 @@ file package=nimcrypto path=nimcrypto/sha2/sha2_sha.nim mode=0644 size=10714 sha
 file package=nimcrypto path=nimcrypto/sysrand.nim mode=0644 size=9562 sha256=d79282f9ea167ad670388ee599eb455e3f0eb04252918286bc5b906c930aa59b
 file package=nimcrypto path=nimcrypto/twofish.nim mode=0644 size=19719 sha256=67657afb08fd96df4d713a19db39cbf59e8d8b48a08aef82d974d68696477b03
 file package=nimcrypto path=nimcrypto/utils.nim mode=0644 size=15719 sha256=94829851708d726154e9f08c2bfa4519dedd5c3da594f5942c33c3e480ae80d1
-file package=nimkdl path=kdl.nim mode=0644 size=10458 sha256=e4c2b3c96b41c91d1b9d1c4966a0fd997134f746e37b98146ba0f6fc6315fe99
-file package=nimkdl path=kdl/combinator.nim mode=0644 size=9333 sha256=fcd02b8ed86b54e759834308908b28aae807be6eaa86c231460593d176ebd3fe
-file package=nimkdl path=kdl/decoder.nim mode=0644 size=22718 sha256=5984c7f8e49eddcc7f159e4961e3a0a7955681b1acef6fa337b56cd035b77bcb
+file package=nimkdl path=kdl.nim mode=0644 size=10244 sha256=15b1bcf6c7332d8f3983c14c61b8bea229fec699ac64d677a3df1092f5f81dc5
+file package=nimkdl path=kdl/combinator.nim mode=0644 size=9431 sha256=ac1577043443a34f52fb5ae5ffec0db7727650f4186cdb2b6c3a06d814c065f2
+file package=nimkdl path=kdl/decoder.nim mode=0644 size=22737 sha256=6b49cc3664e14cdd95dcbd646e74ecf18f742af365089578155a8bbfff82de67
 file package=nimkdl path=kdl/encoder.nim mode=0644 size=7929 sha256=91759defa3185eb1aace5baf959812537ef1f93189c3cd97a3754b58a0f2d325
-file package=nimkdl path=kdl/format.nim mode=0644 size=5032 sha256=865b85ea3694e3a3b14d39efee5758bddeec7f1d7e95294499f6d85740794eeb
-file package=nimkdl path=kdl/internal_types.nim mode=0644 size=4364 sha256=1f543c3d22b87196b4e069f1bf110db05f31a7318b4cde24e3d22a8e1762a903
 file package=nimkdl path=kdl/jik.nim mode=0644 size=5082 sha256=74f7b281e749913090122a2f5f6fa3356332720296c6e71b3a8787ba09e9641c
-file package=nimkdl path=kdl/new_error.nim mode=0644 size=4801 sha256=e403552d5720af03dfd99d77203431b6491d4e3759e383cfe2351e93bb99d874
-file package=nimkdl path=kdl/nodes.nim mode=0644 size=35665 sha256=45f7ec2af4e3fac66b2c3209e1968a27f61d07a723c12efd7cb3c6caf44dd607
-file package=nimkdl path=kdl/parser.nim mode=0644 size=55563 sha256=9bcfaf3b0852eee49668ba1ef716a20a29615d402c2b68ac30feab08ee400ed6
-file package=nimkdl path=kdl/prefs.nim mode=0644 size=4081 sha256=ef3d87d3de3c1334614ef69e243c20eb80d0bcf38aed1b1aa0c8127869971934
+file package=nimkdl path=kdl/new_error.nim mode=0644 size=5129 sha256=0791aeef1da6cad92bd6ea620785dbaf7922645e3fabb8334fcc6bef6702ffbc
+file package=nimkdl path=kdl/nodes.nim mode=0644 size=33559 sha256=fdc12eb2a3f87c7ff24ad0ff2d53e0d91e69fda357e546d40575ba5e7614c97d
+file package=nimkdl path=kdl/parser.nim mode=0644 size=45433 sha256=763d15d0f1c6e09ea3e1baaeffa78827af2e0b0d40fbe57a9662fbaa80491212
+file package=nimkdl path=kdl/prefs.nim mode=0644 size=3929 sha256=8389592cc355051c56fc74010b38e0ab188bfc00047e61b0bb2f26d86d46bd11
 file package=nimkdl path=kdl/query.nim mode=0644 size=710 sha256=df7ccb9dfc20f60f8cb1e6f235512a4fde9e249d65152a6a854737206333edef
 file package=nimkdl path=kdl/schema.nim mode=0644 size=4423 sha256=c8085582e8a7d657997ec1d3fe69cf574e86bee8b4451d7f1ebe06c5541040e1
-file package=nimkdl path=kdl/types.nim mode=0644 size=1742 sha256=eeb3f1e0593a819dfa0f869298f0e71069bf210082ac44ac7718b0338926d845
-file package=nimkdl path=kdl/utils.nim mode=0644 size=9648 sha256=630b500102f8f3afbf4426f4b50ce3a47a1d55a522289543d75c2577f2385c97
+file package=nimkdl path=kdl/types.nim mode=0644 size=2219 sha256=76609bf538f0eb2abcdc97184a54585218687bebd44b7fd36ca24924c3aa9d76
+file package=nimkdl path=kdl/utils.nim mode=0644 size=9841 sha256=d68e3c067edfa0cffebf2ecc9dbecb09cb3699c26e015bf3a40122ce0f02cf4d
 file package=nimkdl path=kdl/xik.nim mode=0644 size=4245 sha256=2294580949d74c2a75b62b2c63de5febcb5c0f341d426da041d3515f990a150c
-file package=nimkdl path=nimblemeta.json mode=0644 size=689 sha256=90cfe4016fa71316c2c7ad4eefc6a33720abeae6341d927868c080c7bae64dcb
-file package=nimkdl path=nimkdl.nimble mode=0644 size=1449 sha256=a6bead1cbb0f6b1bd559954a7e1b05aa2219cc040ca7e909a71c050f887c20b3
+file package=nimkdl path=nimblemeta.json mode=0644 size=631 sha256=2139db6ed60e16b8823b9be516696aac8df4eeb3ca213b7d4d82b016f07ba9a6
+file package=nimkdl path=nimkdl.nimble mode=0644 size=1181 sha256=03d41d2da1d8a82b72ee81e9bc82d67dfda966fbf7e55933574c2d79d6802319
 file package=results path=nimblemeta.json mode=0644 size=321 sha256=da7e1da4c54e539d739cb034aa50a2dd4749ef41ce8fca3bdbfd8c134f42e7ca
 file package=results path=results.nim mode=0644 size=55109 sha256=b2bbc400629ac9a09945b66b166336734b9013959459c32dd15c9b6b1f8c18f2
 file package=results path=results.nimble mode=0644 size=834 sha256=c4eae88f94fb5d6c418c4761ae57a4ace9f9f497555e18e8a4719664774b066d

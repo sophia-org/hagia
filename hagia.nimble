@@ -8,7 +8,7 @@ bin = @["hagia"]
 requires "nim >= 2.2.4"
 requires "chronicles >= 0.10.3"
 requires "nimcrypto >= 0.6.2"
-requires "nimkdl >= 2.1.0"
+requires "nimkdl >= 2.2.0"
 
 task layout, "Check the data-oriented layout of the source tree":
   exec "sh tools/check_data_oriented_layout.sh"

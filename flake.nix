@@ -11,7 +11,7 @@
       pkgs = nixpkgs.legacyPackages.${system};
       lib = pkgs.lib;
 
-      # The reviewed dependency manifest (niltempus, sha256 285792c1...) and the
+      # The reviewed dependency manifest (niltempus, sha256 2838175f...) and the
       # upstream revisions it records. Each package is rebuilt from that
       # source and must match the manifest file for file.
       manifest = ./nix/hagia.nim-deps;
@@ -71,12 +71,12 @@
           };
         };
         nimkdl = {
-          dir = "nimkdl-2.1.0-7d7e1e14205fb29c301af77414d2a617e6c755bb";
+          dir = "nimkdl-2.2.0-78991651f11896cef69712efc2e63e3f2e52af37";
           src = pkgs.fetchFromGitHub {
             owner = "greenm01";
             repo = "nimkdl";
-            rev = "4755e537a848e5f91465ccb314013fc0a7ce7c2f";
-            hash = "sha256-6ug30C2GpOef486Lin3lAS9TCXxkXrYBYOYLNGEWLwI=";
+            rev = "54e28071bc8c95f3f13c81bc5a24f3321061cb7a";
+            hash = "sha256-fLNnExbBGYrG2Ge97ADlXa75J7iIaNM2BZJRWP+P3XQ=";
           };
         };
         results = {
