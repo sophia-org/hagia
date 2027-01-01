@@ -10,11 +10,12 @@ import ./[focus, workspaces]
 proc selectOverview*(model: var PolicyModel, selection: OverviewSelection) =
   ## Selection is atomic even if a window or view disappeared while the
   ## overview was visible. Transport validates the publication generation.
-  let output = model.output(selection.output)
-  if output.isNone or selection.view notin output.get().views:
-    fail("overview workspace no longer belongs to the output")
+  model.requireOverviewView(selection)
   var candidate = model.clone()
-  candidate.activateView(selection.output, selection.view)
+  if selection.view == nullViewId:
+    discard candidate.addDynamicWorkspace(selection.output)
+  else:
+    candidate.activateView(selection.output, selection.view)
   candidate.setActiveOutput(selection.output)
   if selection.window == nullWindowId:
     if candidate.output(selection.output).get().focusedWindow == nullWindowId:
@@ -69,14 +70,12 @@ proc navigateOverview*(
   if not model.overview.active:
     return
   let selection = model.overview.selection
-  var workspaces: seq[OverviewWorkspace]
+  let workspaces = model.overviewRows(selection.output, model.overviewWorkspaces())
   var current = -1
-  for workspace in model.overviewWorkspaces():
-    if workspace.output == selection.output and
-        (workspace.active or workspace.navigation.len != 0):
-      if workspace.view == selection.view:
-        current = workspaces.len
-      workspaces.add(workspace)
+  for index, workspace in workspaces:
+    if workspace.view == selection.view:
+      current = index
+      break
   if current < 0:
     model.clearOverview()
     return

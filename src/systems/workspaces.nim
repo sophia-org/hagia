@@ -291,8 +291,8 @@ proc addDynamicWorkspace*(
   if name.len > maxWorkspaceNameBytes or '\0' in name:
     fail("workspace name is invalid")
   discard model.pruneDynamicWorkspaces()
-  let slot = model.nextDynamicWorkspaceSlot()
-  if slot == 0 or (model.settings.workspaceAssignments.len > 0 and slot > 9):
+  let slot = model.newWorkspaceSlot()
+  if slot == 0:
     fail("dynamic workspace slots are exhausted")
   result = model.addDynamicView(outputId, slot, name)
   model.activateView(outputId, result)

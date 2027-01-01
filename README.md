@@ -153,7 +153,11 @@ chooses `gaps`.
 ### Workspace overview
 
 The shipped profile's Super+O binding opens Hagia's workspace overview. Each
-monitor shows its own vertical strip of active or occupied workspaces. Arrows or h/j/k/l move
+monitor shows its own vertical strip with one empty workspace at the bottom.
+Hagia reuses the current workspace if empty, then the first unused one on
+that monitor. When all are occupied, confirming the empty preview creates a
+workspace. At the workspace limit the strip omits that extra preview.
+Arrows or h/j/k/l move
 the selection; Page Up/Down move between workspace previews; Return confirms;
 Escape or Super+O closes. Navigation does not change normal workspace or focus
 until confirmation. A pointer selection names the exact presented target.

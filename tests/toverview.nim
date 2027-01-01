@@ -106,7 +106,90 @@ suite "workspace overview policy":
     model.applyAction(output, PolicyAction.closeOverview)
     check model == before
 
-  test "vertical edges wrap occupied previews and horizontal edges stop":
+  test "the spare below an occupied workspace can be selected without spending a view":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 1920, height: 1200))
+    model.ensureViewCount(output, 3)
+    let views = model.output(output).get().views
+    let window = model.addWindow(output, capabilities(), SizeConstraints())
+    model.setFocus(output, window)
+    let before = model.clone()
+    model.openOverview(output)
+    let rows = model.overviewPreviews()
+    require rows.len == 2
+    check rows[1].workspace.view == views[1]
+    check rows[1].placements.len == 0
+    check rows[1].geometry == Rect(x: 480, y: 960, width: 960, height: 600)
+    check rows[1].clip == Rect(y: 960, width: 1920, height: 240)
+    model.applyAction(output, PolicyAction.overviewNextWorkspace)
+    check model.overview.selection.view == views[1]
+    check model.overview.selection.window == nullWindowId
+    check model.overviewPreviews()[1].geometry.y == 300
+    check model.output(output).get().focusedWindow == window
+    model.applyAction(output, PolicyAction.closeOverview)
+    check model == before
+    model.openOverview(output)
+    model.navigateOverview(OverviewDirection.down)
+    model.confirmOverview()
+    check model.output(output).get().activeView == views[1]
+    check model.output(output).get().focusedWindow == nullWindowId
+    check model.output(output).get().views == views
+    model.openOverview(output)
+    check model.overviewPreviews().mapIt(it.workspace.view) == @[views[0], views[1]]
+
+  test "all occupied views offer a new workspace only on confirmation":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 1200, height: 900))
+    let window = model.addWindow(output, capabilities(), SizeConstraints())
+    model.setFocus(output, window)
+    let before = model.clone()
+    model.openOverview(output)
+    require model.overviewPreviews().len == 2
+    model.navigateOverview(OverviewDirection.down, workspaceOnly = true)
+    check model.overview.selection.window == nullWindowId
+    check model.output(output).get().views.len == 1
+    model.applyAction(output, PolicyAction.closeOverview)
+    check model == before
+    model.openOverview(output)
+    model.navigateOverview(OverviewDirection.down)
+    model.confirmOverview()
+    let updated = model.output(output).get()
+    require updated.views.len == 2
+    check updated.activeView == updated.views[1]
+    check updated.focusedWindow == nullWindowId
+    model.validate()
+
+  test "minimized windows do not give up their workspace to the spare":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 1200, height: 900))
+    model.ensureViewCount(output, 3)
+    let views = model.output(output).get().views
+    model.activateView(output, views[1])
+    let second = model.addWindow(output, capabilities(), SizeConstraints())
+    model.setFocus(output, second)
+    model.minimizeFocused()
+    model.activateView(output, views[0])
+    discard model.addWindow(output, capabilities(), SizeConstraints())
+    model.openOverview(output)
+    model.navigateOverview(OverviewDirection.down, workspaceOnly = true)
+    check model.overview.selection.view == views[2]
+
+  test "at the workspace limit there is no unselectable extra frame":
+    var model = initPolicyModel()
+    let output = model.addOutput(Rect(width: 1200, height: 900))
+    discard model.addWindow(output, capabilities(), SizeConstraints())
+    while model.newWorkspaceSlot() != 0:
+      discard model.addDynamicWorkspace(output)
+      discard model.addWindow(output, capabilities(), SizeConstraints())
+    let first = model.output(output).get().views[0]
+    model.openOverview(output)
+    check model.overviewPreviews().allIt(it.workspace.view != nullViewId)
+    model.navigateOverview(OverviewDirection.down, workspaceOnly = true)
+    check model.overview.selection.view == first
+    expect PolicyStateError:
+      model.selectOverview(OverviewSelection(output: output, view: nullViewId))
+
+  test "vertical edges wrap through the spare and horizontal edges stop":
     var model = initPolicyModel()
     let output = model.addOutput(Rect(width: 1200, height: 900))
     model.ensureViewCount(output, 3)
@@ -120,7 +203,12 @@ suite "workspace overview policy":
     model.navigateOverview(OverviewDirection.right)
     check model.overview.selection.window == first
     model.navigateOverview(OverviewDirection.up)
+    check model.overview.selection.view == views[1]
+    check model.overview.selection.window == nullWindowId
+    model.navigateOverview(OverviewDirection.up)
     check model.overview.selection.window == last
+    model.navigateOverview(OverviewDirection.down)
+    check model.overview.selection.view == views[1]
     model.navigateOverview(OverviewDirection.down)
     check model.overview.selection.window == first
     model.confirmOverview()
@@ -139,7 +227,8 @@ suite "workspace overview policy":
     check model.overview.selection.window == second
     check model.output(output).get().focusedWindow == first
     let previews = model.overviewPreviews()
-    check previews.len == 1
+    check previews.len == 2
+    check previews[1].placements.len == 0
     check previews[0].placements.mapIt(it.window) == @[second]
     model.confirmOverview()
     check model.output(output).get().focusedWindow == second
@@ -328,7 +417,11 @@ suite "workspace overview policy":
       model.activateView(output, views[0])
       model.openOverview(output)
       model.navigateOverview(OverviewDirection.up, workspaceOnly = true)
+      check model.overview.selection.window == nullWindowId
+      model.navigateOverview(OverviewDirection.up, workspaceOnly = true)
       check model.overview.selection.window == last
+      model.navigateOverview(OverviewDirection.down, workspaceOnly = true)
+      check model.overview.selection.window == nullWindowId
       model.navigateOverview(OverviewDirection.down, workspaceOnly = true)
       check model.overview.selection.window == origin
       model.navigateOverview(OverviewDirection.down, workspaceOnly = true)

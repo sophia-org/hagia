@@ -5,10 +5,18 @@ import std/options
 proc clearOverview*(model: var PolicyModel) =
   model.overview = OverviewState()
 
-proc setOverviewSelection*(model: var PolicyModel, selection: OverviewSelection) =
+proc requireOverviewView*(model: PolicyModel, selection: OverviewSelection) =
+  if selection.view == nullViewId:
+    if not model.overview.active or selection.window != nullWindowId or
+        model.overviewSpare(selection.output) != some(nullViewId):
+      fail("overview has no new workspace available")
+    return
   let output = model.output(selection.output)
   if output.isNone or selection.view notin output.get().views:
     fail("overview selection has no current workspace")
+
+proc setOverviewSelection*(model: var PolicyModel, selection: OverviewSelection) =
+  model.requireOverviewView(selection)
   if selection.window != nullWindowId:
     let window = model.window(selection.window)
     if window.isNone or window.get().homeOutput != selection.output or

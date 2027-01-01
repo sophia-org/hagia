@@ -114,6 +114,27 @@ proc nextDynamicWorkspaceSlot*(model: PolicyModel): uint32 =
     if not reserved and model.tagIdForSlot(slot) == nullTagId:
       return slot
 
+proc newWorkspaceSlot*(model: PolicyModel): uint32 =
+  ## Assigned outputs keep user-created workspaces within the number keys.
+  result = model.nextDynamicWorkspaceSlot()
+  if model.settings.workspaceAssignments.len > 0 and result > 9:
+    result = 0
+
+proc overviewSpare*(model: PolicyModel, outputId: OutputId): Option[ViewId] =
+  ## The active empty view stays selected when the overview is reopened.
+  ## Minimized and stashed windows still occupy their home view.
+  let output = model.output(outputId)
+  if output.isNone:
+    return
+  let active = output.get().activeView
+  if not model.viewOccupied(outputId, active):
+    return some(active)
+  for view in output.get().views:
+    if view != active and not model.viewOccupied(outputId, view):
+      return some(view)
+  if model.newWorkspaceSlot() != 0:
+    return some(nullViewId)
+
 proc profileViewForSlot*(model: PolicyModel, outputId: OutputId, slot: uint32): ViewId =
   for viewId in model.outputs[outputId].views:
     let tags = model.viewTagIds(viewId)

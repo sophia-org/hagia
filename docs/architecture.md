@@ -32,6 +32,13 @@ selection and confirmation still name the original windows. The strip is scaled
 at a fixed 50%, clipped to its output and workspace row, and never committed as
 ordinary client geometry. Floating families resolve after their preview parents.
 
+The overview and its keyboard navigation use the same rows per monitor.
+One trailing row offers an empty destination. A workspace with a minimized
+or stashed window remains occupied. If no existing view is free, a null
+view in the transient selection requests a new workspace on confirmation.
+The normal workspace limits apply. Until confirmation, the row has only
+a presentation target and consumes no tag, view or checkpoint identity.
+
 The detailed allocation of retained Triad features is recorded in
 [`capability-map.md`](capability-map.md). That ledger also records the River and
 Niri lessons used by the port without treating either Wayland compositor as a

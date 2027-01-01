@@ -68,6 +68,26 @@ proc overviewWorkspaces*(
             workspace.navigation.add(placement)
       result.add(workspace)
 
+proc overviewRows*(
+    model: PolicyModel, output: OutputId, projected: openArray[OverviewWorkspace]
+): seq[OverviewWorkspace] =
+  ## Drawing and navigation share one order. A spare without a view costs
+  ## no workspace identity until the operator confirms it.
+  let spare = model.overviewSpare(output)
+  var last: OverviewWorkspace
+  for workspace in projected:
+    if workspace.output != output:
+      continue
+    if spare == some(workspace.view):
+      last = workspace
+    elif workspace.active or workspace.placements.len != 0:
+      result.add(workspace)
+  if spare.isSome:
+    if spare.get() == nullViewId:
+      last =
+        OverviewWorkspace(output: output, bounds: model.output(output).get().bounds)
+    result.add(last)
+
 proc clipped(rect, bounds: Rect): Rect =
   let left = max(int64(rect.x), int64(bounds.x))
   let top = max(int64(rect.y), int64(bounds.y))
@@ -95,14 +115,12 @@ proc overviewPreviews*(
       if physicalOutput == outputId:
         bounds = physical
         break
-    var workspaces: seq[OverviewWorkspace]
+    let workspaces = model.overviewRows(outputId, allWorkspaces)
     var center = 0
-    for workspace in allWorkspaces:
-      if workspace.output == outputId and
-          (workspace.active or workspace.placements.len != 0):
-        if workspace.active:
-          center = workspaces.len
-        workspaces.add(workspace)
+    for index, workspace in workspaces:
+      if workspace.active:
+        center = index
+        break
     if model.overview.selection.output == outputId:
       for index, workspace in workspaces:
         if workspace.view == model.overview.selection.view:

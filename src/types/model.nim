@@ -263,7 +263,7 @@ type
 
   OverviewSelection* = object
     output*: OutputId
-    view*: ViewId
+    view*: ViewId ## Null names the pending new workspace in an open overview.
     window*: WindowId ## Null selects the workspace, including an empty one.
 
   OverviewState* = object

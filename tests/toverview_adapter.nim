@@ -106,6 +106,28 @@ suite "overview generic presentation lifecycle":
     check publication.bindings.anyIt(it.action == PolicyAction.closeOverview.raw())
     check publication.instances.allIt(it.destination.width < 1200)
 
+  test "a spare frame on another monitor confirms without moving any window":
+    var session = initPolicySession()
+    let snapshot = scene()
+    let opened = session.cycle(snapshot, snapshot.request())
+    let publication = opened.presentation.get()
+    let frames = publication.regions.filterIt(it.role == PresentationRegionRole.frame)
+    check frames.mapIt(it.output) == @[10'u64, 10, 20, 20]
+    let empty = frames.filterIt(it.output == 20 and it.geometry.y > 450)
+    require empty.len == 1
+    let target = empty[0]
+    check target.action == PolicyAction.confirmOverview.raw()
+    var choose = publication.keyboard(snapshot, 2, PolicyAction.confirmOverview)
+    choose.cause.presentation.output = target.output
+    choose.cause.presentation.targetId = target.id
+    choose.cause.presentation.targetGeneration = target.generation
+    let selected = session.cycle(snapshot, choose)
+    check selected.presentation.isNone
+    check selected.activeOutput == 20
+    check selected.outputs.filterIt(it.output.output == 20)[0].placements.len == 0
+    check selected.outputs.filterIt(it.output.output == 10)[0].placements ==
+      opened.outputs.filterIt(it.output.output == 10)[0].placements
+
   test "content-only scene updates retain exact publication and target identities":
     var session = initPolicySession()
     let first = scene()
