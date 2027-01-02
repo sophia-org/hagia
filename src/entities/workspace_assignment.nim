@@ -65,7 +65,7 @@ proc bindOutputPolicyKey*(model: var PolicyModel, output: OutputId, key: uint64)
 
 proc workspaceHost*(model: PolicyModel, number: int): (OutputId, ViewId) =
   ## The host may be another output than the configured one: an unplugged
-  ## output leaves its workspaces to a survivor for good.
+  ## output leaves its workspaces to a survivor.
   for output in model.outputOrder:
     for view in model.outputs[output].views:
       let tags = model.viewTagIds(view)

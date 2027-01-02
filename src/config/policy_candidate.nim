@@ -178,6 +178,12 @@ proc policyCandidateSettings*(candidate: AuthorityCandidate): PolicySettings =
       if node.args.len != 1 or node.args[0].kind != KBool:
         raise newException(DesktopProfileError, value.key & " requires #true or #false")
       settings.alwaysCenterSingleColumn = node.args[0].kBool()
+    of "policy.restore-workspaces":
+      let node = parseKdl(value.encoded)[0]
+      if node.args.len != 1 or node.args[0].kind != KBool or node.props.len != 0 or
+          node.children.len != 0:
+        raise newException(DesktopProfileError, value.key & " requires #true or #false")
+      settings.restoreWorkspaces = node.args[0].kBool()
     of "policy.arrow-crosses-outputs":
       let node = parseKdl(value.encoded)[0]
       if node.args.len != 1 or node.args[0].kind != KBool:
@@ -247,6 +253,10 @@ proc policyCandidateSettings*(candidate: AuthorityCandidate): PolicySettings =
         )
       else:
         raise newException(DesktopProfileError, "unknown Hagia policy candidate value")
+  if settings.restoreWorkspaces and settings.workspaceAssignments.len == 0:
+    raise newException(
+      DesktopProfileError, "restore-workspaces requires workspace assignments"
+    )
   if legacyGaps and settings.gapModel == GapModel.uniform:
     raise newException(
       DesktopProfileError, "policy gaps cannot mix with outer-gap or inner-gap"

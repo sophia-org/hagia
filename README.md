@@ -150,6 +150,13 @@ the uniform form. Private checkpoint version 16 retains the selected model;
 restoring an older checkpoint preserves legacy spacing until a new profile
 chooses `gaps`.
 
+### Separate workspace numbers on each monitor
+
+Use [workspace assignments and restoration](docs/sophia-policy.md#returning-workspaces-to-a-laptop-panel)
+to give each screen its own range of numbers and bring windows back when
+a monitor reconnects. Without assignments each monitor numbers its own
+workspaces starting at 1.
+
 ### Workspace overview
 
 The shipped profile's Super+O binding opens Hagia's workspace overview. Each

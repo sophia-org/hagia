@@ -38,6 +38,112 @@ proc openEmptyWorkspace(model: var PolicyModel, id: OutputId, key: uint64): View
     model.outputs[host].views.keepItIf(it != result)
   model.outputs[id].views.add(result)
 
+proc membership(model: PolicyModel, window: WindowId): seq[TagId] =
+  if window in model.scratchpadRestore:
+    model.scratchpadRestore[window].tags
+  else:
+    model.windowTagIds(window)
+
+proc outputHasWindowWorkspace*(
+    model: PolicyModel, output: OutputId, window: WindowId
+): bool =
+  let tags = model.membership(window)
+  for view in model.outputs[output].views:
+    if model.viewTagIds(view).intersects(tags):
+      return true
+
+proc returnWindows(model: var PolicyModel, source, target: OutputId) =
+  # Move whole columns whenever possible. A column can contain windows on
+  # different workspaces, so split only those that now span two outputs.
+  let columns = model.columnOrder
+  for id in columns:
+    let column = model.columns[id]
+    if column.homeOutput != source:
+      continue
+    var stay, move: seq[WindowId]
+    for window in column.windows:
+      if model.outputHasWindowWorkspace(target, window) and
+          not model.outputHasWindowWorkspace(source, window):
+        move.add(window)
+      else:
+        stay.add(window)
+    if move.len == 0:
+      continue
+    var destination = id
+    if stay.len > 0:
+      model.columns[id].windows = stay
+      destination = model.addColumn(target)
+      var split = column
+      split.id = destination
+      split.windows = move
+      model.columns[destination] = split
+    model.columns[destination].homeOutput = target
+    for window in move:
+      model.windows[window].column = destination
+      model.windows[window].homeOutput = target
+      if window in model.scratchpadRestore:
+        model.scratchpadRestore[window].output = target
+      model.keepFloatingInside(window)
+
+  let history = model.outputs[source].focusHistory
+  model.outputs[source].focusHistory.setLen(0)
+  for window in history:
+    let owner = model.windows[window].homeOutput
+    model.outputs[owner].focusHistory.add(window)
+    if model.outputs[owner].focusHistory.len > maxFocusHistory:
+      model.outputs[owner].focusHistory.delete(0)
+  let focus = model.outputs[source].focusedWindow
+  if focus != nullWindowId:
+    let owner = model.windows[focus].homeOutput
+    let visible =
+      focus == model.visibleScratchpad or
+      model.windowTagIds(focus).intersects(
+        model.viewTagIds(model.outputs[owner].activeView)
+      )
+    if owner != source or not visible:
+      model.clearFocus(source)
+    if owner == target and visible:
+      model.outputs[target].focusedWindow = focus
+
+proc lowestSlot(model: PolicyModel, viewId: ViewId): uint32 =
+  model.viewTagIds(viewId).mapIt(model.tags[it].slot).min()
+
+proc orderWorkspaces(model: var PolicyModel, output: OutputId) =
+  let order = model.outputs[output].views.mapIt((model.lowestSlot(it), it))
+  model.outputs[output].views = order.sortedByIt(it[0]).mapIt(it[1])
+
+proc openAssignedWorkspaces(model: var PolicyModel, id: OutputId, key: uint64): ViewId =
+  # A missing owner borrows space on the first screen. Keep the view, its
+  # layout, and the user's current workspace together across reconnects.
+  var sources: seq[OutputId]
+  for slot in model.settings.assignedSlots(key):
+    let (host, view) = model.workspaceHost(int(slot))
+    if host == nullOutputId:
+      discard model.addView(id, [model.profileTag(slot)])
+    else:
+      if host notin sources:
+        sources.add(host)
+      model.outputs[host].views.keepItIf(it != view)
+      model.outputs[id].views.add(view)
+      if model.outputs[host].activeView == view:
+        result = view
+  if model.outputs[id].views.len == 0:
+    result = model.addDynamicView(id, model.nextDynamicWorkspaceSlot())
+  elif result == nullViewId:
+    result = model.outputs[id].views[0]
+  model.outputs[id].activeView = result
+  if model.outputOrder.len == 1:
+    for assignment in model.settings.workspaceAssignments:
+      if assignment.outputKey != key:
+        discard model.addView(id, [model.profileTag(uint32(assignment.number))])
+    model.orderWorkspaces(id)
+  for source in sources:
+    if model.outputs[source].views.len == 0:
+      discard model.addDynamicView(source, model.nextDynamicWorkspaceSlot())
+    if model.outputs[source].activeView notin model.outputs[source].views:
+      model.outputs[source].activeView = model.outputs[source].views[0]
+    model.returnWindows(source, id)
+
 proc addOutput*(model: var PolicyModel, bounds: Rect, policyKey = 0'u64): OutputId =
   if bounds.width <= 0 or bounds.height <= 0:
     fail("output bounds must be positive")
@@ -45,7 +151,9 @@ proc addOutput*(model: var PolicyModel, bounds: Rect, policyKey = 0'u64): Output
   model.outputs[result] = OutputData(id: result, bounds: bounds, policyKey: policyKey)
   model.outputOrder.add(result)
   let viewId =
-    if model.settings.workspaceAssignments.len > 0:
+    if model.settings.restoreWorkspaces:
+      model.openAssignedWorkspaces(result, policyKey)
+    elif model.settings.workspaceAssignments.len > 0:
       model.openEmptyWorkspace(result, policyKey)
     else:
       model.addView(result, [model.profileTag(1)])
@@ -76,13 +184,8 @@ proc replaceOutput*(
   if model.outputs[id].policyKey != 0:
     model.outputs[id].policyKey = policyKey
 
-proc lowestSlot(model: PolicyModel, viewId: ViewId): uint32 =
-  model.viewTagIds(viewId).mapIt(model.tags[it].slot).min()
-
 proc removeOutput*(model: var PolicyModel, id, fallback: OutputId) =
-  ## Everything on it goes to `fallback` for good. Nothing remembers the way
-  ## back. If it was in use, `fallback` shows its workspace, unless that one is
-  ## empty.
+  ## The survivor takes every workspace. Follow the active one if occupied.
   if id == fallback or id notin model.outputs or fallback notin model.outputs:
     fail("output migration is invalid")
   let removed = model.outputs[id]
@@ -119,8 +222,7 @@ proc removeOutput*(model: var PolicyModel, id, fallback: OutputId) =
       model.removeView(viewId)
     else:
       model.outputs[fallback].views.add(viewId)
-  let order = model.outputs[fallback].views.mapIt((model.lowestSlot(it), it))
-  model.outputs[fallback].views = order.sortedByIt(it[0]).mapIt(it[1])
+  model.orderWorkspaces(fallback)
   if shown != nullViewId:
     model.outputs[fallback].activeView = shown
     model.outputs[fallback].focusedWindow = nullWindowId

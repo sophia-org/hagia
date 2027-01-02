@@ -184,6 +184,7 @@ type
   PolicySettings* = object
     viewCount*: int
     workspaceAssignments*: seq[WorkspaceAssignment]
+    restoreWorkspaces*: bool
     outerGap*, innerGap*, viewportOffset*: int32
     # Legacy profiles keep their two insets; uniform gaps reserve along-axis
     # padding once, through the scroller camera.

@@ -54,8 +54,8 @@ exact runtime output/generation independently from affected-output coverage.
 A click cannot be redirected to the globally active monitor. Keyboard numbered
 workspace actions select the current owner and focus it in one proposal.
 
-When a monitor goes, a surviving one takes all its workspaces and windows at
-once, for good. If the one that goes was the active one and its workspace has a
+By default, a surviving monitor takes all the departing monitor’s workspaces
+and windows permanently. If the one that goes was the active one and its workspace has a
 window, the survivor shows that workspace and its focused window keeps the
 focus. Otherwise the survivor goes on showing its own. A monitor that comes,
 also one that was there before, shows an empty workspace and takes no window
@@ -66,13 +66,50 @@ shows such a workspace, no number key reaches it, and it goes once it is empty
 and hidden. If no monitor was left, the active one of those that come takes the
 place of the last one with everything on it.
 
+### Returning workspaces to a laptop panel
+
+Set `restore-workspaces #true` in an assigned policy to return a workspace and
+its windows to the screen with the matching key when it becomes available.
+This example uses the connector names of a laptop and a DisplayLink monitor.
+Use the connector names from your own system.
+
+```kdl
+policy {
+  restore-workspaces #true
+  workspace 1 output-key=1
+  workspace 2 output-key=1
+  workspace 3 output-key=1
+  workspace 4 output-key=2
+  workspace 5 output-key=2
+  workspace 6 output-key=2
+}
+output {
+  availability "adaptive"
+  inherit-sophia #false
+  fallback-policy-key 1
+  named "eDP-1" { enabled #true; policy-key 1; }
+  named "DVI-I-1" { enabled #true; policy-key 2; }
+}
+```
+
+With both screens active, the panel has 1–3 and the monitor has 4–6.
+With just one, all six numbers are available, even when starting with the
+lid closed. Super+4 with the standard bindings selects the screen currently
+hosting workspace 4. When the panel returns, a workspace from 1–3 that was
+visible on the monitor stays visible on the panel. The monitor keeps its
+own workspace if possible, otherwise it shows its lowest remaining number.
+A window tagged on both screens stays on the surviving one. The setting
+defaults to false and requires at least one assignment.
+
+### Checkpoints
+
 The checkpoint retains output keys and assignments. The stable key can
 rebind a new output handle. Legacy schema 4–17 checkpoints are still
 readable. Enabling assignments remaps unambiguous local ordinal views and their
 window/scratchpad membership together, preserving ViewIds, window IDs, layout,
 cameras and focus. Ambiguous memberships or dynamic-slot collisions refuse the
 speculative candidate. Established assignments cannot silently change on reload.
-An absent cold-start output is dormant, not synthesized. Dynamic assigned
+By default an absent output’s assigned slots stay dormant at startup. Dynamic assigned
 workspaces reserve configured numbers and use the remaining numbers up to 9.
 Only a monitor that finds no empty workspace goes on from 10.
 

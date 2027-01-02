@@ -1440,7 +1440,7 @@ suite "Hagia private policy model":
     payload["views"][1]["masterCount"] = %3
     payload["views"][1]["masterRatio"] = toJson(scaleFromRatio(70, 100))
     let restored =
-      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-22\n" & $payload).model()
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-23\n" & $payload).model()
     let ids = restored.outputs[restored.outputIds()[0]].views
     check restored.views[ids[0]].masterCount == 1
     check restored.views[ids[1]].masterCount == 3
@@ -2270,11 +2270,11 @@ suite "Sophia snapshot adapter":
       ]:
         view.delete(field)
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-11\n" & $payload)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-23\n")
     var corrupt = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     corrupt["views"][0]["openingOffset"] = %int64(low(int32))
     expect PolicyStateError:
-      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-22\n" & $corrupt)
+      discard restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-23\n" & $corrupt)
 
   test "a private checkpoint remains a candidate until complete reconciliation":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)
@@ -2396,9 +2396,9 @@ suite "Sophia snapshot adapter":
     # restore path accepts, otherwise the dump describes something the running
     # session would never load.
     let printed = loaded.get().checkpointPayload().dumpCheckpointJson()
-    check parseJson(printed)["schema"].getInt() == 22
+    check parseJson(printed)["schema"].getInt() == 23
     let reparsed =
-      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-22\n" & $parseJson(printed))
+      restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-23\n" & $parseJson(printed))
     check reparsed.logicalWindow(1, 1) == logicalWindow
 
     writeFile(path, "not a checkpoint")
@@ -2829,7 +2829,7 @@ suite "tab checkpoint compatibility":
       viewNode.delete("viewportOffsetY")
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-4\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-23\n")
 
   test "version 8 migrates forward, a maximized column becoming a flagged one":
     ## Version 8 stored "maximized" as a width, so the width the column had
@@ -2851,7 +2851,7 @@ suite "tab checkpoint compatibility":
 
     let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-8\n" & $payload)
     check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
+    check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-23\n")
     let migrated = parseJson(restored.checkpointPayload().dumpCheckpointJson())
     for columnNode in migrated["columns"]:
       check columnNode["fullWidth"].getBool()
@@ -2880,7 +2880,7 @@ suite "tab checkpoint compatibility":
 
       let restored = restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-7\n" & $payload)
       check restored.logicalWindow(1, 1) == adapter.logicalWindow(1, 1)
-      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-22\n")
+      check restored.checkpointPayload().startsWith("HAGIA-POLICY-CHECKPOINT-23\n")
 
   test "version 5 migrates forward, its trees gaining an empty preselect":
     let output = SnapshotOutput(output: 10, generation: 1, width: 800, height: 600)

@@ -338,3 +338,133 @@ suite "monitors that go and come":
     check adapter.model().window(window).get().homeOutput == survivor
     check adapter.model().shownSlot(adapter.logicalOutput(20).get()) == 5
     adapter.model().validate()
+
+proc restoringCandidate(): AuthorityCandidate =
+  result = assignedCandidate()
+  result.values.add(
+    ProfileValue(key: "policy.restore-workspaces", encoded: "restore-workspaces #true")
+  )
+
+suite "workspaces that return with their output":
+  test "both orders retain the workspace, window and column across a closed lid":
+    for gone in [10'u64, 20'u64]:
+      var adapter = initPolicyAdapter(restoringCandidate())
+      var scene = assignedScene(1)
+      let other = 30'u64 - gone
+      let slot = if gone == 10: 2 else: 5
+      scene.activeOutput = gone
+      adapter.reconcile(scene)
+      adapter.applyCause(workspaceAction(scene, slot))
+      inc scene.generation
+      scene.surfaces = @[surface(1, gone), surface(2, other)]
+      adapter.reconcile(scene)
+      let window = adapter.logicalWindow(1, 1).get()
+      let stays = adapter.logicalWindow(2, 1).get()
+      let column = adapter.model().windows[window].column
+      let view = adapter.model().outputs[adapter.logicalOutput(gone).get()].activeView
+      scene.activeOutput = other
+      scene.outputs.keepItIf(it.output == other)
+      scene.surfaces[0].currentOutput = 0
+      inc scene.generation
+      adapter.reconcile(scene)
+      let survivor = adapter.logicalOutput(other).get()
+      check adapter.model().slots(survivor) == toSeq(1'u32 .. 6'u32)
+      check adapter.model().windows[window].homeOutput == survivor
+      check adapter.model().shownSlot(survivor) == uint32(slot)
+      adapter = restoreCheckpointPayload(adapter.checkpointPayload())
+      # The snapshot still describes the picture on the surviving output.
+      scene.surfaces[0].currentOutput = other
+      scene.outputs.insert(plugged(gone, 2, gone div 10), 0)
+      inc scene.generation
+      adapter.reconcile(scene)
+      let back = adapter.logicalOutput(gone).get()
+      let model = adapter.model()
+      check model.slots(adapter.logicalOutput(10).get()) == @[1'u32, 2, 3]
+      check model.slots(adapter.logicalOutput(20).get()) == @[4'u32, 5, 6]
+      check model.outputs[back].activeView == view
+      check model.activeOutput == survivor
+      check model.windows[stays].homeOutput == survivor
+      check model.windows[window].homeOutput == back
+      check model.windows[window].column == column
+      check model.columns[column].homeOutput == back
+      check model.windowTagMask(window) == tagForSlot(uint32(slot))
+      model.validate()
+
+  test "a login with only the dock has all numbers and starts on its own":
+    var adapter = initPolicyAdapter(restoringCandidate())
+    var scene = snapshot(1, @[plugged(20, 1, 2)], @[])
+    adapter.reconcile(scene)
+    let dock = adapter.logicalOutput(20).get()
+    check adapter.model().slots(dock) == toSeq(1'u32 .. 6'u32)
+    check adapter.model().shownSlot(dock) == 4
+    scene.outputs.add(plugged(10, 1, 1))
+    for turn in 1 .. 4:
+      inc scene.generation
+      adapter.reconcile(scene)
+      check adapter.model().slots(dock) == @[4'u32, 5, 6]
+      check adapter.model().slots(adapter.logicalOutput(10).get()) == @[1'u32, 2, 3]
+      adapter.applyCause(workspaceAction(scene, 2))
+      check adapter.model().activeOutput == adapter.logicalOutput(10).get()
+      adapter.applyCause(workspaceAction(scene, 4))
+      check adapter.model().activeOutput == dock
+      scene.outputs.setLen(1)
+      inc scene.generation
+      adapter.reconcile(scene)
+      check adapter.model().views.len == 6
+      scene.outputs.add(plugged(10, uint64(turn + 1), 1))
+
+  test "split only a mixed column and keep the hidden scratchpad on its workspace":
+    var model = initPolicyAdapter(restoringCandidate()).model()
+    let bounds = Rect(width: 1000, height: 700)
+    let dock = model.addOutput(bounds, 2)
+    let stays = model.addWindow(dock, focusableCapabilities(), SizeConstraints())
+    let shared = model.windows[stays].column
+    model.activateViewSlot(dock, 2)
+    let moving = model.addWindow(dock, focusableCapabilities(), SizeConstraints())
+    model.moveWindowToColumn(moving, shared)
+    let hidden = model.addWindow(dock, focusableCapabilities(), SizeConstraints())
+    model.moveWindowToScratchpad(hidden)
+    model.setFocus(dock, moving)
+    let panel = model.addOutput(bounds, 1)
+    check model.columns[shared].windows == @[stays]
+    check model.columns[model.windows[moving].column].homeOutput == panel
+    check model.outputs[panel].focusedWindow == moving
+    check moving notin model.outputs[dock].focusHistory
+    check model.scratchpadRestore[hidden].output == panel
+    model.restoreScratchpad(hidden)
+    check model.windows[hidden].homeOutput == panel
+    check model.windowTagMask(hidden) == tagForSlot(2)
+    model.validate()
+
+  test "before the restore setting an assigned profile keeps its old behaviour":
+    var payload = parseJson(
+      initPolicyAdapter(assignedCandidate()).checkpointPayload().dumpCheckpointJson()
+    )
+    payload["schema"] = %22
+    payload["settings"].delete("restoreWorkspaces")
+    check not restoreCheckpointPayload("HAGIA-POLICY-CHECKPOINT-22\n" & $payload)
+      .model().settings.restoreWorkspaces
+
+  test "restoration requires assignments and an explicit boolean":
+    var candidate = restoringCandidate()
+    candidate.values[^1].encoded = "restore-workspaces 1"
+    expect DesktopProfileError:
+      discard initPolicyAdapter(candidate)
+    candidate = restoringCandidate()
+    candidate.values = @[candidate.values[^1]]
+    expect DesktopProfileError:
+      discard initPolicyAdapter(candidate)
+
+  test "a window tagged on both screens stays on the survivor with valid focus":
+    var model = initPolicyAdapter(restoringCandidate()).model()
+    let bounds = Rect(width: 1000, height: 700)
+    let dock = model.addOutput(bounds, 2)
+    model.activateViewSlot(dock, 2)
+    let both = model.addWindow(dock, focusableCapabilities(), SizeConstraints())
+    model.setFocus(dock, both)
+    model.toggleFocusedWindowTagSlot(dock, 5)
+    let panel = model.addOutput(bounds, 1)
+    check model.shownSlot(panel) == 2
+    check model.windows[both].homeOutput == dock
+    check model.outputs[dock].focusedWindow == nullWindowId
+    model.validate()

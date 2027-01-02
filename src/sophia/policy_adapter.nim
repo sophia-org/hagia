@@ -405,7 +405,7 @@ proc hasWindows*(adapter: PolicyAdapter): bool =
   adapter.model.windowOrder.len > 0
 
 proc checkpointDto(adapter: PolicyAdapter): CheckpointV4Dto =
-  result.schema = 22
+  result.schema = 23
   for view, tree in adapter.model.tabTrees:
     result.tabTrees.add(TabTreeDto(view: uint32(view), tree: tree))
   result.tabTrees.sort(
@@ -507,7 +507,7 @@ proc checkpointDto(adapter: PolicyAdapter): CheckpointV4Dto =
   )
 
 proc checkpointPayload*(adapter: PolicyAdapter): string =
-  "HAGIA-POLICY-CHECKPOINT-22\n" & $adapter.checkpointDto().toJson()
+  "HAGIA-POLICY-CHECKPOINT-23\n" & $adapter.checkpointDto().toJson()
 
 proc migratedProportion(percent: int): JsonNode =
   ## A checkpointed percentage as the proportion the percent resolver produced
@@ -529,8 +529,8 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
   # version 20 kept one master area for every view. Version 21 remembered
   # where the workspaces of an unplugged output had been.
   # Each migrates forward by filling the fields it could not have written.
-  var version = 22
-  for legacy in [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]:
+  var version = 23
+  for legacy in [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22]:
     if payload.startsWith("HAGIA-POLICY-CHECKPOINT-" & $legacy & "\n"):
       version = legacy
   let prefix = "HAGIA-POLICY-CHECKPOINT-" & $version & "\n"
@@ -721,6 +721,8 @@ proc restoreCheckpointPayload*(payload: string): PolicyAdapter =
       node["settings"]["workspaceAssignments"] = newJArray()
       for output in node["outputs"]:
         output["policyKey"] = %0
+    if version <= 22:
+      node["settings"]["restoreWorkspaces"] = %false
     if version <= 21:
       for field in ["affinities", "affinityOrder", "dormantOutputs"]:
         if node.hasKey(field):
@@ -1207,9 +1209,14 @@ proc reconcile*(adapter: var PolicyAdapter, snapshot: PolicySnapshot) =
       adapter.model.applyPresentation(window, intentBits)
       adapter.presentedMaximized[window] = presented
       if surface.currentOutput != 0:
-        adapter.model.adoptWindowOutput(
-          window, adapter.outputToLogical[surface.currentOutput]
-        )
+        let reported = adapter.outputToLogical[surface.currentOutput]
+        # The snapshot still places a returning workspace on its temporary
+        # host until the first projection on the new topology commits.
+        if reported != adapter.model.windows[window].homeOutput and (
+          not adapter.model.settings.restoreWorkspaces or
+          adapter.model.outputHasWindowWorkspace(reported, window)
+        ):
+          adapter.model.adoptWindowOutput(window, reported)
       adapter.surfaceFacts[window] = surface
     else:
       let rawHome =
